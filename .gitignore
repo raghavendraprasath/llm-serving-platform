@@ -1,0 +1,27 @@
+# Model files (live in S3, far too large for GitHub)
+models/*.gguf
+*.gguf
+
+# CDK build output and account-specific lookups
+cdk/cdk.out/
+cdk/cdk.context.json
+
+# Local environment and secrets
+info7375.env
+.env
+.venv/
+.design/
+
+# Python
+__pycache__/
+*.pyc
+
+# Load test and measurement output
+measurements-*.txt
+*.log
+
+# OS and editor noise
+.DS_Store
+__MACOSX/
+Thumbs.db
+.vscode/
