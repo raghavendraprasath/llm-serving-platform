@@ -25,3 +25,4 @@ measurements-*.txt
 __MACOSX/
 Thumbs.db
 .vscode/
+models/.cache/
