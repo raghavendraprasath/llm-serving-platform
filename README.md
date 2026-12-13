@@ -1,4 +1,4 @@
-# LLM Serving Platform
+# LLM Serving Platform ("Design Claude")
 
 A production-style serving platform for a small language model on AWS. It runs
 Qwen3.5-2B (Q4_K_M GGUF) with llama.cpp on CPU in ECS Fargate, behind a FastAPI
