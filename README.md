@@ -1,111 +1,219 @@
-# LLM Serving ("Design Claude")
+# LLM Serving Platform
 
-This repo is the working core of the capstone. It serves a small language
-model (Qwen3.5-2B, Q4_K_M GGUF) with llama.cpp on CPU in ECS Fargate, behind
-a FastAPI gateway. Students design and build everything a real assistant
-needs around it: token-based rate limiting, admission control, safety,
-conversation storage, observability, and scaling.
+A production-style serving platform for a small language model on AWS. It runs
+Qwen3.5-2B (Q4_K_M GGUF) with llama.cpp on CPU in ECS Fargate, behind a FastAPI
+gateway that handles everything a hosted assistant API needs around the model:
+authentication, admission control, token-based rate limiting, safety
+filtering, conversation storage, usage metering, and observability.
+The whole stack is defined in AWS CDK (Python) and deploys with one command.
 
 ## Architecture
 
 ```
-                         +---------------------------------------------+
-                         |  VPC (2 AZ, 1 NAT)                          |
-                         |                                             |
-  client                 |  +----------+        +-------------------+  |
-  (curl / Artillery) --->|  | public   | :80    | Gateway (Fargate) |  |
-                         |  | ALB      |------->| FastAPI :8000     |  |
-                         |  +----------+        | - RateLimiter hook|  |
-                         |                      | - SafetyFilter    |  |
-                         |                      | - EMF metrics     |  |
-                         |                      +---------+---------+  |
-                         |                                |            |
-                         |                      +---------v---------+  |
-                         |                      | internal ALB :8080|  |
-                         |                      +---------+---------+  |
-                         |                                |            |
-                         |   +----------------------------v---------+  |
-                         |   | Inference task (Fargate, 4 vCPU)     |  |
-                         |   |  1. ModelFetcher (init container)    |  |
-                         |   |     S3 -> /models/model.gguf         |  |
-                         |   |  2. llama-server :8080               |  |
-                         |   |     --parallel N slots, --metrics    |  |
-                         |   +--------------------------------------+  |
-                         +---------------------------------------------+
-                                        ^
-          S3 model bucket --------------+   (outside the stack, survives destroy)
+                 +-----------------------------------------------------------+
+                 |  VPC (2 AZ, 1 NAT, S3 + DynamoDB gateway endpoints)       |
+                 |                                                           |
+  client ------->|  public ALB :80                                           |
+  (token or      |      |                                                    |
+   user_id)      |      v                                                    |
+                 |  Gateway (FastAPI, Fargate)                               |
+                 |   1. identity        Cognito access token (llm/chat)      |
+                 |   2. output budget   max_tokens cap                       |
+                 |   3. admission       in-flight limit -> fast 429          |
+                 |   4. history         conversation repository (DynamoDB)   |
+                 |   5. token buckets   input + output tokens per user       |
+                 |   6. safety filter   input, then output as it streams     |
+                 |   7. turn + event    one DynamoDB transaction (outbox)    |
+                 |      |                                                    |
+                 |      v                                                    |
+                 |  internal ALB :8080 (least outstanding requests)          |
+                 |      |                                                    |
+                 |      v                                                    |
+                 |  Inference task (Fargate, 4 vCPU, 8 GiB)                  |
+                 |   - ModelFetcher init container: S3 -> /models            |
+                 |   - llama-server: --parallel N decode slots, --metrics    |
+                 +-----------------------------------------------------------+
+
+  Outbox table --DynamoDB Stream--> OutboxRelay (Lambda) --> SNS: turn-events
+                                     ---------------------------------------
+                                SQS: usage       SQS: moderation    SQS: analytics
+                                (all turns)      (blocked only)     (all turns)
+                                    |                 |                  |
+                              UsageConsumer   ModerationConsumer  AnalyticsConsumer
+                                    |
+                             DynamoDB Usage table (idempotent per event_id)
+
+  Every queue has a dead-letter queue; DLQ depth, queue age and Lambda errors
+  alarm to an SNS alert topic. The model bucket lives outside the stack.
 ```
 
 ## Request path
 
-1. Rate limiter hook (allows everything; designing it is your job).
-2. Input safety filter (off, or a deliberately naive keyword filter).
-3. Gateway streams from llama-server, always, so time to first token (TTFT)
-   is measured even when the client asked for a non-streaming answer.
-4. Output safety filter runs as text accumulates.
-5. Metrics go to CloudWatch through Embedded Metric Format log lines.
+| Step | Component | Behaviour |
+|---|---|---|
+| 1 | `auth.py` | Verifies Cognito access tokens (signature, issuer, expiry, scope `llm/chat`). `AUTH_MODE` is `off`, `optional` or `required`. Callers without a token are namespaced as `anon:<user_id>` and can never act as a verified client. |
+| 2 | `main.py` | Clamps `max_tokens` to `MAX_TOKENS_CAP`. |
+| 3 | `admission.py` | Rejects with `429 overloaded` and a jittered `Retry-After` when in-flight requests reach `slots x tasks + buffer`, before any compute is spent. |
+| 4 | `repository.py` | With a `conversation_id`, history is loaded from DynamoDB and client-supplied assistant turns are ignored, which closes the fake-history injection channel. |
+| 5 | `rate_limiter.py` | Two token buckets per user: input tokens per minute and output tokens per minute. Reserves an estimate up front, then settles with llama.cpp's reported `prompt_tokens` and `completion_tokens`. |
+| 6 | `main.py` | Input and output safety filters (Strategy pattern). |
+| 7 | `main.py` | Streams from llama-server, always, so time to first token is measured for every request. |
+| 8 | `repository.py` | After the response: the turn and its event are written in one `TransactWriteItems` call. A DynamoDB Stream relays the event to SNS. |
 
-What the core does NOT do: limit how many requests it accepts, or limit how
-many tokens one request may ask for.
-
-The API is stateless: the client sends the whole conversation every time,
-like the real Claude Messages API.
+## API
 
 ```
 POST /v1/chat
-{"messages":[{"role":"user","content":"hi"}], "max_tokens":200,
- "stream":false, "user_id":"alice"}
+Authorization: Bearer <access token>          (optional by default)
 
--> {"text":"...", "output_tokens":42, "ttft_ms":310.5, "total_ms":3120.0,
-    "tokens_per_second":14.9, "thinking_tokens":0, "blocked":false}
+{"messages":[{"role":"user","content":"hi"}], "max_tokens":200,
+ "stream":false, "user_id":"alice", "conversation_id":"c-123"}
+
+-> 200 {"text":"...", "input_tokens":61, "output_tokens":42, "ttft_ms":310.5,
+        "total_ms":3120.0, "tokens_per_second":14.9, "turn_id":3,
+        "max_tokens_capped":false, "request_id":"9f2c...", "blocked":false}
 ```
 
 With `"stream": true` the gateway returns server-sent events:
-`{"type":"delta","text":...}` repeated, then `{"type":"done",...}` or
-`{"type":"error",...}`.
+`{"type":"delta","text":...}` repeated, then `{"type":"done",...}` or `{"type":"error",...}`.
 
-Debug endpoints (exposed on purpose; whether they should be is a spec
-question): `/debug/config`, `/debug/slots`, `/debug/metrics`.
+| Status | Meaning |
+|---|---|
+| 400 | Blocked by the input filter, or the last message is not from the user |
+| 401 / 403 | Invalid, expired or wrong-scope token; conversation owned by another user |
+| 429 `overloaded` | Admission limit reached (`Retry-After` 2 to 5 s, jittered) |
+| 429 `rate_limited` | Token budget exhausted (`Retry-After` is the exact refill time plus jitter) |
+| 429 `request_too_large` | The prompt alone exceeds one minute of input budget |
+| 503 / 504 | Inference unreachable or timed out |
 
-## The one formula for this week
+Response headers: `X-Request-ID`, `Server-Timing` (ttft, total), `Cache-Control: no-store`.
+
+Other endpoints: `GET /v1/conversations/{id}`, `GET /health`, and operational
+endpoints `/debug/config`, `/debug/metrics`, `/debug/slots` (slot state with
+prompts redacted).
+
+## Capacity model
 
 ```
 slots_needed          = arrival_rate x seconds_per_request
 max_sustainable_rate  = slots / seconds_per_request
+admission_limit       = slots x inference_tasks + queue_buffer
 ```
 
-Same as the Week 4 connection pool rule, with generation time instead of
-query time. One request holds one slot for its whole generation. One
-difference from a DB pool: busy slots share the same vCPUs, so adding slots
-makes each request slower. Measure both effects with
-`scripts/measure_throughput.py`.
+One request holds one decode slot for its whole generation, and busy slots
+share the same vCPUs, so adding slots raises total throughput but slows each
+request. `scripts/measure_throughput.py` measures both effects.
 
-## Comparison with Week 4
+Measured on one 4 vCPU Fargate task, 4 slots, 200 output tokens:
 
-| Property | Week 4 Microservices | Capstone LLM Serving |
-|---|---|---|
-| Scarce resource | DB connections in a shared pool | Decode slots and vCPUs in llama-server |
-| Cost of one request | ~10-100 ms of a connection | ~5-30 s of a slot (measure yours) |
-| Load test rates | 100/s collapse, 20/s containment | ~2/s collapse, ~0.3/s containment |
-| Unit of rate limiting | Requests | Tokens (one request can be 50 or 5,000) |
-| Primary instrument | Internal ALB latency per service | Slots busy vs queued, TTFT p99 |
-| Timeout risk | Long timeouts hold connections | ALB idle timeout cuts silent responses |
-| Cold start | Seconds (small image) | Model download + load before healthy |
-| Failure that stays up but is wrong | Payment 402s | Safety filter bypass |
+| Metric | Value |
+|---|---|
+| Single request | 13.1 tokens/s, 15.6 s, TTFT 124 ms |
+| 4 concurrent | 8.3 tokens/s each, 24.5 s, TTFT 295 ms |
+| Aggregate throughput | 32.7 tokens/s (63% scaling efficiency) |
+| Sustainable rate | 0.16 requests/s |
 
-## Repo layout
+Without admission control, a load of 0.5 requests/s for 60 s (about 3 times
+capacity) produced 11 successful responses and 19 ALB 504s after a full
+60-second wait, while the server still computed every queued request.
+Admission control turns that overflow into immediate 429s.
+
+## Design decisions
+
+- **Admission control over queueing.** A request that would wait longer than the
+  ALB idle timeout is rejected in milliseconds instead of failing after 60 s.
+- **Tokens, not requests, as the rate-limit unit.** One request can cost 50 or
+  5,000 tokens. Separate input and output budgets stop long-prompt abuse that a
+  per-request limit would let through.
+- **Reserve, then settle.** Token cost is unknown until generation ends. The
+  limiter reserves an estimate and corrects it with the server's real counts,
+  so under-estimated prompts (code, logs, numbers) are still charged in full.
+- **Optimistic concurrency for shared buckets.** Each bucket item carries a
+  version; concurrent requests use conditional writes, and the loser re-reads
+  and retries. No token is spent twice across gateway tasks.
+- **Rate limiter fails open.** If DynamoDB is unavailable, admission control
+  still protects the inference tier, so the system loses fairness, not
+  availability.
+- **Transactional outbox.** A turn and its billing event commit together, so a
+  crash cannot produce an unbilled turn or a billed phantom turn. Consumers are
+  idempotent on `event_id` because delivery is at least once.
+- **Server-side conversation history.** The client cannot rewrite what the
+  assistant said, which removes a known prompt-injection channel.
+- **Autoscaling is opt-in.** A new inference task needs 2 to 4 minutes (image
+  pull, model download, load), so scaling cannot absorb short bursts; admission
+  control handles those.
+
+Known limits: the admission counter is per gateway task (correct for one task;
+divide the limit or share the counter for more), the keyword safety filter is
+deliberately simple, and `optional` auth mode trusts `user_id` among
+unauthenticated callers.
+
+## Repository layout
 
 ```
-cdk/                 app.py, stack.py (all SPEC values, overridable with -c)
-services/gateway/    FastAPI gateway (rate limiter hook, safety Strategy)
-services/inference/  llama.cpp llama-server image + entrypoint
-services/model_fetcher/  init container, S3 -> task volume
-scripts/seed.py      upload the model to S3
-scripts/measure_throughput.py  single-slot vs full-load tokens/s, Little's Law
-scripts/break_scenarios.py     Break phase CLI (A-D, bonus E-F)
-load-test/           load-test.yml (collapse), load-test-containment.yml
-docker-compose.yml   local gateway (+ optional emulated inference)
-LOCAL_SETUP.md       install llama.cpp, get or quantize the model, run locally
-RUNBOOK.md           every command from model download to teardown
-ASSIGNMENT.md        student assignment (Parts 1-4, capstone extensions)
+cdk/
+  app.py, stack.py            the stack; every SPEC value overridable with -c
+  llm_gate.py                 Cognito user pool, resource server, machine client
+services/
+  gateway/                    FastAPI gateway
+    main.py                   routes, streaming, metrics, safety filter
+    admission.py              in-flight admission control
+    rate_limiter.py           token buckets (in-memory and DynamoDB)
+    repository.py             conversation repository and outbox
+    auth.py                   Cognito access-token verification
+  inference/                  llama.cpp llama-server image and entrypoint
+  model_fetcher/              init container, S3 -> task volume
+lambdas/
+  outbox_relay/               DynamoDB Stream -> SNS
+  usage_consumer/             per-user token totals, idempotent
+  moderation_consumer/        audit log for blocked turns
+  analytics_consumer/         per-turn product metrics
+scripts/
+  seed.py                     upload the model to S3
+  measure_throughput.py       single-slot vs full-load tokens/s
+  gateway_checks.py           end-to-end checks against a deployed gateway
+  get_token.py                fetch a Cognito token and call the API with it
+  local_checks.py             checks against a local llama-server
+  break_scenarios.py          failure scenarios (slot exhaustion, long prompts, ...)
+load-test/                    Artillery profiles: containment and overload
+tests/                        template, gateway and DynamoDB/Lambda tests
+docker-compose.yml            local gateway
 ```
+
+## Running it
+
+Tests (no AWS account needed):
+
+```
+pip install -r tests/requirements.txt -r cdk/requirements.txt
+python tests/run_all.py          # 112 checks
+```
+
+Local gateway against a native llama-server:
+
+```
+llama-server --model models/<file>.gguf --port 8080 --parallel 4 --ctx-size 8192 --metrics --jinja
+docker compose up --build
+python scripts/gateway_checks.py
+```
+
+Deploy to AWS (Docker running, model uploaded with `scripts/seed.py`):
+
+```
+cd cdk
+cdk deploy -c model_bucket=<bucket> -c model_key=models/<file>.gguf
+cdk deploy -c inference_slots=1          # any SPEC value can be overridden
+cdk destroy
+```
+
+## Tech stack
+
+Python, FastAPI, httpx, llama.cpp, AWS CDK, ECS Fargate, Application Load
+Balancer, DynamoDB (transactions, streams, TTL), SNS, SQS, Lambda, Cognito,
+CloudWatch (Embedded Metric Format, dashboards, alarms), Docker, Artillery.
+
+## Context
+
+Built as the capstone project for INFO 7375, Systems Design in the Age of AI,
+at Northeastern University, extending the course's reference serving core.
+Team: Raghavendra Prasath Sridhar and Aqeel Ryan.
