@@ -1,0 +1,8 @@
+# python -m pip install -r tests/requirements.txt   (plus cdk/requirements.txt for test_stack.py)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+httpx>=0.27
+pydantic>=2.6
+boto3>=1.34
+PyJWT[crypto]>=2.8
+moto[dynamodb,sns,sqs]>=5.0

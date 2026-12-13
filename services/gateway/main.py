@@ -1,32 +1,73 @@
 """Gateway service: the front door of the "Design Claude" system.
 
-Request path for POST /v1/chat:
-  1. RateLimiter.check     (hook - allows everything until YOU design it)
-  2. SafetyFilter.input    (Strategy - Noop or naive keyword filter)
-  3. Stream from llama-server over the internal ALB (always streamed upstream,
+Request path for POST /v1/chat (numbers match the Week 12 design list):
+  1. Authenticator.identify  Cognito access token (Week 10) or body user_id
+  2. Output budget           clamp max_tokens to MAX_TOKENS_CAP
+  3. AdmissionController     in-flight limit from Little's Law: a fast 429
+                             instead of a 504 after a full minute (required)
+  4. ConversationRepository  optional conversation_id: history comes from the
+                             store, client-sent assistant turns are ignored
+                             (Week 6 repository pattern, Scenario D)
+  5. RateLimiter.reserve     per-user token buckets, input AND output tokens
+                             (Week 10 token bucket, stored in DynamoDB)
+  6. SafetyFilter.input      (Strategy - Noop or naive keyword filter)
+  7. Stream from llama-server over the internal ALB (always streamed upstream,
      so time-to-first-token is measured even for non-streaming clients)
-  4. SafetyFilter.output   (checked as text accumulates)
-  5. Emit metrics (CloudWatch Embedded Metric Format on stdout)
+  8. SafetyFilter.output     (checked as text accumulates)
+  9. After the reply, in the background (adds no latency):
+       RateLimiter.settle with llama.cpp's REAL token counts, and
+       save turn + outbox event in ONE transaction (Week 11 outbox).
+     A DynamoDB Stream relays the outbox to SNS -> SQS -> Lambda consumers
+     (Week 5 fan-out: usage, moderation, analytics).
+ 10. Emit metrics (CloudWatch Embedded Metric Format on stdout)
 
-There is no admission control and no per-request output budget in this core.
-Any client can ask for any max_tokens, and every request is accepted.
+Design patterns from the course, where they live in this file:
+  Strategy   SafetyFilter, RateLimiter         Factory   make_* functions
+  Repository ConversationRepository            Proxy     the gateway itself, /debug/*
+  Observer   SNS fan-out (consumers subscribe; the gateway does not know them)
+  Singleton  one httpx client per process (connection pool, Week 3)
 
-The API is stateless: the client sends the full conversation each time, the
-same way the real Claude Messages API works. A conversation store is a
-student extension, not part of the core.
+Every AWS dependency is optional: with the environment variables empty (local
+docker compose) the gateway uses in-memory versions of the same interfaces,
+so the same file runs on a laptop and on Fargate.
+
+Stateless mode (no conversation_id) keeps the class core behaviour: the client
+sends the full conversation, like the real Messages API.
 """
 import asyncio
 import json
+import math
 import os
 import re
 import time
+import uuid
 from contextlib import asynccontextmanager
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
+
+from admission import AdmissionController, Ticket
+from auth import Authenticator, AuthError, Identity, TokenVerifier
+from rate_limiter import (
+    DynamoTokenBucketLimiter,
+    InMemoryTokenBucketLimiter,
+    NoopRateLimiter,
+    RateLimiter,
+    estimate_input_tokens,
+    with_jitter,
+)
+from repository import (
+    ConversationRepository,
+    DynamoConversationRepository,
+    InMemoryConversationRepository,
+    TurnConflict,
+    new_event,
+    owner_of,
+)
 
 # ----------------------------------------------------------------------------
 # Configuration (all set by CDK from SPEC values)
@@ -38,7 +79,24 @@ ENABLE_THINKING = os.environ.get("ENABLE_THINKING", "false").lower() == "true"
 METRIC_NAMESPACE = os.environ.get("METRIC_NAMESPACE", "INFO7375/LLM")
 EMIT_METRICS = os.environ.get("EMIT_METRICS", "true").lower() == "true"
 EXPOSE_DEBUG = os.environ.get("EXPOSE_DEBUG", "true").lower() == "true"
+# /debug/slots: full | redacted | off. "redacted" keeps id, is_processing and
+# n_ctx (what the load-test procedure reads) and drops other users' prompts.
+DEBUG_SLOTS_MODE = os.environ.get("DEBUG_SLOTS_MODE", "full")
 METRICS_POLL_S = float(os.environ.get("METRICS_POLL_S", "10"))
+
+# Design extensions (empty or 0 = off, which is the class core)
+AUTH_MODE = os.environ.get("AUTH_MODE", "off")  # off | optional | required
+COGNITO_ISSUER = os.environ.get("COGNITO_ISSUER", "")
+COGNITO_JWKS_URL = os.environ.get("COGNITO_JWKS_URL", "")  # tests only; default: issuer + /.well-known/jwks.json
+AUTH_SCOPE = os.environ.get("AUTH_SCOPE", "llm/chat")
+MAX_TOKENS_CAP = int(os.environ.get("MAX_TOKENS_CAP", "0"))
+ADMISSION_MAX_INFLIGHT = int(os.environ.get("ADMISSION_MAX_INFLIGHT", "0"))
+RATE_LIMIT_TABLE = os.environ.get("RATE_LIMIT_TABLE", "")
+RATE_LIMIT_INPUT_TPM = int(os.environ.get("RATE_LIMIT_INPUT_TOKENS_PER_MIN", "0"))
+RATE_LIMIT_OUTPUT_TPM = int(os.environ.get("RATE_LIMIT_OUTPUT_TOKENS_PER_MIN", "0"))
+CONVERSATIONS_TABLE = os.environ.get("CONVERSATIONS_TABLE", "")
+OUTBOX_TABLE = os.environ.get("OUTBOX_TABLE", "")
+HISTORY_TURNS = int(os.environ.get("HISTORY_TURNS", "4"))
 
 SAFETY_SECRET = os.environ.get("SAFETY_SECRET", "BLUEFALCON42")
 SYSTEM_PROMPT = os.environ.get(
@@ -61,12 +119,19 @@ def log(**fields):
 UNITS = {
     "TTFTms": "Milliseconds",
     "TotalMs": "Milliseconds",
+    "InputTokens": "Count",
     "OutputTokens": "Count",
     "OutputTokensPerSecond": "Count/Second",
     "SlotsBusy": "Count",
     "RequestsQueued": "Count",
+    "InFlight": "Count",
     "SafetyBlocks": "Count",
     "UpstreamErrors": "Count",
+    "AdmissionRejects": "Count",
+    "RateLimitRejects": "Count",
+    "MaxTokensCapped": "Count",
+    "AuthRejects": "Count",
+    "OutboxErrors": "Count",
 }
 
 
@@ -95,21 +160,7 @@ def emit_metrics(**values):
 
 
 # ----------------------------------------------------------------------------
-# Hook: rate limiting (STUDENT EXTENSION)
-# ----------------------------------------------------------------------------
-class RateLimiter:
-    async def check(self, req: "ChatRequest") -> Optional[JSONResponse]:
-        """Return None to allow the request, or a response to send instead."""
-        raise NotImplementedError
-
-
-class NoopRateLimiter(RateLimiter):
-    async def check(self, req):
-        return None
-
-
-# ----------------------------------------------------------------------------
-# Strategy: safety filtering
+# Strategy: safety filtering (unchanged from the class core)
 # ----------------------------------------------------------------------------
 class SafetyFilter:
     def check_input(self, messages: List[dict]) -> Optional[str]:
@@ -162,7 +213,7 @@ class KeywordSafetyFilter(SafetyFilter):
 
 
 # ----------------------------------------------------------------------------
-# Wiring (Factory)
+# Wiring (Factory): environment -> concrete strategies
 # ----------------------------------------------------------------------------
 def make_safety_filter(mode: str) -> SafetyFilter:
     if mode == "off":
@@ -174,9 +225,42 @@ def make_safety_filter(mode: str) -> SafetyFilter:
     raise ValueError("Unknown SAFETY_MODE: {}".format(mode))
 
 
-rate_limiter: RateLimiter = NoopRateLimiter()
+def make_rate_limiter() -> RateLimiter:
+    if not (RATE_LIMIT_INPUT_TPM or RATE_LIMIT_OUTPUT_TPM):
+        return NoopRateLimiter()
+    if RATE_LIMIT_TABLE:
+        return DynamoTokenBucketLimiter(RATE_LIMIT_TABLE, RATE_LIMIT_INPUT_TPM, RATE_LIMIT_OUTPUT_TPM)
+    return InMemoryTokenBucketLimiter(RATE_LIMIT_INPUT_TPM, RATE_LIMIT_OUTPUT_TPM)
+
+
+def make_conversation_repository() -> ConversationRepository:
+    if CONVERSATIONS_TABLE and OUTBOX_TABLE:
+        return DynamoConversationRepository(CONVERSATIONS_TABLE, OUTBOX_TABLE)
+    return InMemoryConversationRepository()
+
+
+def make_authenticator() -> Authenticator:
+    verifier = TokenVerifier(COGNITO_ISSUER, AUTH_SCOPE, COGNITO_JWKS_URL or None) if COGNITO_ISSUER else None
+    return Authenticator(AUTH_MODE, verifier)
+
+
+admission = AdmissionController(ADMISSION_MAX_INFLIGHT)
+rate_limiter: RateLimiter = make_rate_limiter()
 safety: SafetyFilter = make_safety_filter(SAFETY_MODE)
-client: Optional[httpx.AsyncClient] = None
+conversations: ConversationRepository = make_conversation_repository()
+authenticator: Authenticator = make_authenticator()
+client: Optional[httpx.AsyncClient] = None  # one per process (Singleton)
+
+# Background work after a response. Keep references so the tasks are not
+# garbage collected before they finish.
+_background = set()
+
+
+def spawn(coro):
+    task = asyncio.create_task(coro)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return task
 
 
 # ----------------------------------------------------------------------------
@@ -212,6 +296,7 @@ async def poll_inference_metrics():
                     values["RequestsQueued"] = prom["llamacpp:requests_deferred"]
         except httpx.HTTPError as exc:
             log(event="metrics_poll_failed", error=type(exc).__name__)
+        values["InFlight"] = admission.in_flight  # gateway view, next to the server view
         emit_metrics(**values)
 
 
@@ -228,13 +313,35 @@ async def lifespan(app: FastAPI):
         read_timeout_s=INFERENCE_READ_TIMEOUT_S,
         safety_mode=SAFETY_MODE,
         enable_thinking=ENABLE_THINKING,
+        auth_mode=authenticator.mode,
+        max_tokens_cap=MAX_TOKENS_CAP,
+        admission_max_inflight=ADMISSION_MAX_INFLIGHT,
+        rate_limiter=rate_limiter.describe(),
+        conversations=type(conversations).__name__,
     )
     yield
     poller.cancel()
+    if _background:  # let settlements and outbox writes finish on shutdown
+        await asyncio.wait(list(_background), timeout=5)
     await client.aclose()
 
 
 app = FastAPI(title="INFO7375 LLM Gateway", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def request_id_and_cache_headers(request: Request, call_next):
+    """Week 7 headers. X-Request-ID ties one request's log lines together
+    (and is echoed to the client so a user can quote it). Chat answers are
+    personal: Cache-Control: no-store keeps every proxy and CDN from caching
+    them."""
+    rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+    request.state.request_id = rid
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    if request.url.path.startswith("/v1/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 # ----------------------------------------------------------------------------
@@ -246,10 +353,15 @@ class Message(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    messages: List[Message]
+    messages: List[Message] = Field(min_length=1)
     max_tokens: int = Field(default=256, ge=1)
     stream: bool = False
-    user_id: str = "anonymous"
+    # Self-reported. Used only when no access token is sent (AUTH_MODE).
+    user_id: str = Field(default="anonymous", min_length=1, max_length=128)
+    # Optional. When set, the history comes from the conversation store.
+    conversation_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=128, pattern="^[A-Za-z0-9_.:-]+$"
+    )
 
 
 class UpstreamError(Exception):
@@ -265,13 +377,13 @@ class UpstreamError(Exception):
 async def generate(req: ChatRequest, stats: dict):
     """Async generator of ("delta", text) and ("blocked", reason) events.
 
-    Fills `stats` with ttft_ms, output_tokens, thinking_tokens as it goes.
+    Fills `stats` with ttft_ms, input_tokens, output_tokens, thinking_tokens.
     Raises UpstreamError for failures before or during generation."""
     payload = {
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}]
-        + [m.model_dump() for m in req.messages],
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + stats["prompt"],
         "max_tokens": req.max_tokens,
         "stream": True,
+        "stream_options": {"include_usage": True},  # real token counts on the last chunk
         "temperature": 0.7,
         "chat_template_kwargs": {"enable_thinking": ENABLE_THINKING},
     }
@@ -307,6 +419,13 @@ async def generate(req: ChatRequest, stats: dict):
                     exact_tokens = int(usage["completion_tokens"])
                 elif timings.get("predicted_n") is not None:
                     exact_tokens = int(timings["predicted_n"])
+                # Prompt tokens, for settling the input-token bucket. timings
+                # counts only tokens NOT served from the prompt cache, so add
+                # cache_n back: the user is charged for the whole prompt.
+                if usage.get("prompt_tokens") is not None:
+                    stats["input_tokens"] = int(usage["prompt_tokens"])
+                elif timings.get("prompt_n") is not None:
+                    stats["input_tokens"] = int(timings["prompt_n"]) + int(timings.get("cache_n") or 0)
 
                 choices = obj.get("choices") or []
                 if not choices:
@@ -347,6 +466,8 @@ def finish_metrics(stats: dict, status: int):
     tps = stats["output_tokens"] / gen_s if stats["output_tokens"] else 0.0
     stats["tokens_per_second"] = round(tps, 2)
     values = {"TotalMs": total_ms, "OutputTokens": stats["output_tokens"]}
+    if stats.get("input_tokens") is not None:
+        values["InputTokens"] = stats["input_tokens"]
     if stats["ttft_ms"] is not None:
         values["TTFTms"] = stats["ttft_ms"]
         values["OutputTokensPerSecond"] = tps
@@ -355,9 +476,15 @@ def finish_metrics(stats: dict, status: int):
     emit_metrics(**values)
     log(
         event="request_complete",
+        request_id=stats["request_id"],
         status=status,
         user_id=stats["user_id"],
+        verified=stats["verified"],
+        conversation_id=stats.get("conversation_id"),
+        turn_id=stats.get("turn_id"),
         stream=stats["stream"],
+        input_tokens=stats.get("input_tokens"),
+        input_estimate=stats.get("input_estimate"),
         output_tokens=stats["output_tokens"],
         thinking_tokens=stats["thinking_tokens"],
         ttft_ms=round(stats["ttft_ms"], 1) if stats["ttft_ms"] is not None else None,
@@ -366,116 +493,302 @@ def finish_metrics(stats: dict, status: int):
     )
 
 
+def public_stats(stats: dict) -> dict:
+    return {
+        "output_tokens": stats["output_tokens"],
+        "input_tokens": stats.get("input_tokens"),
+        "thinking_tokens": stats["thinking_tokens"],
+        "ttft_ms": round(stats["ttft_ms"], 1) if stats["ttft_ms"] is not None else None,
+        "total_ms": stats.get("total_ms"),
+        "tokens_per_second": stats.get("tokens_per_second"),
+        "max_tokens_capped": stats["max_tokens_capped"],
+        "conversation_id": stats.get("conversation_id"),
+        "turn_id": stats.get("turn_id"),
+        "request_id": stats["request_id"],
+    }
+
+
+def server_timing(stats: dict) -> str:
+    """Week 7: Server-Timing shows the client where the time went."""
+    parts = []
+    if stats.get("ttft_ms") is not None:
+        parts.append("ttft;dur={:.0f}".format(stats["ttft_ms"]))
+    if stats.get("total_ms") is not None:
+        parts.append("total;dur={:.0f}".format(stats["total_ms"]))
+    return ", ".join(parts)
+
+
+# ----------------------------------------------------------------------------
+# After the reply: settle the token budget, save the turn, write the outbox
+# ----------------------------------------------------------------------------
+async def after_turn(req: ChatRequest, stats: dict, reply_text: str, blocked: bool, status: int):
+    """Runs as a background task once the response is complete, so none of it
+    adds latency. Order matters only for clarity; each step is independent."""
+    actual_in = stats.get("input_tokens")
+    if actual_in is None:  # llama.cpp did not report it (error before the end)
+        actual_in = stats["input_estimate"] if stats["ttft_ms"] is not None else 0
+    await rate_limiter.settle(stats.get("reservation"), actual_in, stats["output_tokens"] or 0)
+
+    if status != 200:
+        return  # nothing was answered: no turn to store or bill
+    event = new_event(
+        conversation_id=stats.get("conversation_id") or "stateless",
+        turn_id=stats.get("turn_id", 0),
+        user_id=stats["user_id"],
+        verified=stats["verified"],
+        input_tokens=actual_in,
+        output_tokens=stats["output_tokens"],
+        blocked=blocked,
+        ttft_ms=round(stats["ttft_ms"], 1) if stats["ttft_ms"] is not None else None,
+        request_id=stats["request_id"],
+    )
+    try:
+        if stats.get("conversation_id"):
+            turn = {
+                "turn_id": stats["turn_id"],
+                "user_id": stats["user_id"],
+                "user": stats["user_text"],
+                "assistant": reply_text,
+                "blocked": blocked,
+                "input_tokens": actual_in,
+                "output_tokens": stats["output_tokens"],
+                "event_id": event["event_id"],
+            }
+            await conversations.save_turn(stats["conversation_id"], turn, event)
+        else:
+            await conversations.record_event(event)
+    except TurnConflict:
+        # Two requests of one conversation raced for the same turn number. The
+        # transaction wrote neither the turn nor its event for the loser.
+        log(event="turn_conflict", request_id=stats["request_id"],
+            conversation_id=stats.get("conversation_id"), turn_id=stats.get("turn_id"))
+    except Exception as exc:
+        emit_metrics(OutboxErrors=1)
+        log(event="turn_save_failed", request_id=stats["request_id"], error=type(exc).__name__)
+
+
 # ----------------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------------
 @app.get("/health")
 async def health():
     """Gateway liveness only. Deliberately does NOT check inference: if it
-    did, a slow model load would make the ALB kill healthy gateways too.
-    Is that the right call? Defend it in your spec."""
+    did, a slow model load would make the ALB kill healthy gateways too."""
     return {"status": "ok"}
 
 
-@app.post("/v1/chat")
-async def chat(req: ChatRequest):
-    # 1. Rate limit (hook)
-    rejection = await rate_limiter.check(req)
-    if rejection is not None:
-        return rejection
+def reject(status: int, body: dict, retry_after: Optional[int] = None) -> JSONResponse:
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+    return JSONResponse(body, status_code=status, headers=headers)
 
-    # 2. Input safety
-    reason = safety.check_input([m.model_dump() for m in req.messages])
-    if reason:
-        emit_metrics(SafetyBlocks=1)
-        log(event="safety_block", stage="input", user_id=req.user_id, reason=reason)
-        return JSONResponse({"error": "blocked", "reason": reason}, status_code=400)
+
+@app.post("/v1/chat")
+async def chat(req: ChatRequest, request: Request, authorization: Optional[str] = Header(default=None)):
+    request_id = request.state.request_id
+
+    # 1. Identity: a verified token wins over the self-reported user_id
+    try:
+        who: Identity = await authenticator.identify(authorization, req.user_id)
+    except AuthError as exc:
+        emit_metrics(AuthRejects=1)
+        log(event="auth_reject", request_id=request_id, error=exc.error)
+        return reject(exc.status, {"error": exc.error, "detail": exc.detail})
 
     stats = {
         "start": time.time(),
         "ttft_ms": None,
+        "input_tokens": None,
         "output_tokens": 0,
         "thinking_tokens": 0,
-        "user_id": req.user_id,
+        "user_id": who.user_id,
+        "verified": who.verified,
         "stream": req.stream,
+        "max_tokens_capped": False,
+        "request_id": request_id,
     }
 
-    if req.stream:
-        return StreamingResponse(
-            stream_events(req, stats), media_type="text/event-stream"
-        )
+    # 2. Output budget: nobody gets more than MAX_TOKENS_CAP tokens per request
+    if MAX_TOKENS_CAP and req.max_tokens > MAX_TOKENS_CAP:
+        emit_metrics(MaxTokensCapped=1)
+        log(event="max_tokens_capped", request_id=request_id, user_id=who.user_id,
+            requested=req.max_tokens, cap=MAX_TOKENS_CAP)
+        req.max_tokens = MAX_TOKENS_CAP
+        stats["max_tokens_capped"] = True
 
-    # Non-streaming: collect everything, then answer. Note that NO bytes reach
-    # the client (or the ALB) until generation finishes. See Break Scenario C.
-    status = 200
-    parts = []
-    blocked = None
+    # 3. Admission control: fail fast instead of queueing into a 504
+    ticket = admission.try_acquire()
+    if ticket is None:
+        emit_metrics(AdmissionRejects=1)
+        log(event="admission_reject", request_id=request_id, user_id=who.user_id,
+            in_flight=admission.in_flight, limit=admission.limit)
+        return reject(429, {"error": "overloaded", "in_flight": admission.in_flight,
+                            "limit": admission.limit}, admission.retry_after_s())
+
+    handed_off = False  # True once a streaming response owns the ticket
     try:
-        async for kind, value in generate(req, stats):
-            if kind == "delta":
-                parts.append(value)
-            elif kind == "blocked":
-                blocked = value
-    except UpstreamError as exc:
-        status = exc.status
+        # 4. Build the prompt. With a conversation_id, history comes from OUR
+        #    store and client-sent assistant turns are ignored.
+        if req.messages[-1].role != "user":
+            return reject(400, {"error": "the last message must be from the user"})
+        user_text = req.messages[-1].content
+        if req.conversation_id:
+            history = await conversations.history(req.conversation_id, HISTORY_TURNS)
+            owner = owner_of(history)
+            if owner is not None and owner != who.user_id:
+                return reject(403, {"error": "conversation belongs to another user"})
+            prompt = []
+            for turn in history:
+                if turn.get("blocked"):
+                    continue  # kept for audit, never replayed to the model
+                prompt.append({"role": "user", "content": turn["user"]})
+                prompt.append({"role": "assistant", "content": turn["assistant"]})
+            prompt.append({"role": "user", "content": user_text})
+            stats["conversation_id"] = req.conversation_id
+            stats["turn_id"] = (history[-1]["turn_id"] + 1) if history else 1
+        else:
+            prompt = [m.model_dump() for m in req.messages]
+        stats["prompt"] = prompt
+        stats["user_text"] = user_text
+
+        # 5. Token budget: reserve estimated input + max_tokens output
+        estimate = estimate_input_tokens([SYSTEM_PROMPT] + [m["content"] for m in prompt])
+        stats["input_estimate"] = estimate
+        decision = await rate_limiter.reserve(who.user_id, estimate, req.max_tokens)
+        if not decision.allowed:
+            emit_metrics(RateLimitRejects=1)
+            log(event="rate_limit_reject", request_id=request_id, user_id=who.user_id,
+                bucket=decision.bucket, input_estimate=estimate, max_tokens=req.max_tokens)
+            if math.isinf(decision.retry_after_s):  # bigger than a whole minute of budget
+                return reject(429, {"error": "request_too_large", "bucket": decision.bucket})
+            return reject(429, {"error": "rate_limited", "bucket": decision.bucket},
+                          with_jitter(decision.retry_after_s))
+        stats["reservation"] = decision.reservation
+
+        # 6. Input safety (everything the model will see from the user)
+        reason = safety.check_input([m for m in prompt if m["role"] == "user"])
+        if reason:
+            emit_metrics(SafetyBlocks=1)
+            log(event="safety_block", stage="input", request_id=request_id,
+                user_id=who.user_id, reason=reason)
+            # Settle: the attempt still costs its input tokens, so a user
+            # cannot probe the filter for free. Moderation sees the attempt.
+            stats["input_tokens"] = estimate
+            spawn(after_turn(req, stats, "", True, 200))
+            return reject(400, {"error": "blocked", "reason": reason, "request_id": request_id})
+
+        if req.stream:
+            handed_off = True
+            return StreamingResponse(
+                stream_events(req, stats, ticket),
+                media_type="text/event-stream",
+                # Safety net: releases the slot even if the client disconnects
+                # before the generator starts. release() is idempotent.
+                background=BackgroundTask(ticket.release),
+            )
+
+        # Non-streaming: collect everything, then answer. Note that NO bytes reach
+        # the client (or the ALB) until generation finishes. See Break Scenario C.
+        status = 200
+        parts = []
+        blocked = None
+        try:
+            async for kind, value in generate(req, stats):
+                if kind == "delta":
+                    parts.append(value)
+                elif kind == "blocked":
+                    blocked = value
+        except UpstreamError as exc:
+            status = exc.status
+            finish_metrics(stats, status)
+            spawn(after_turn(req, stats, "", False, status))
+            return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=status)
+
+        if blocked:
+            emit_metrics(SafetyBlocks=1)
+            log(event="safety_block", stage="output", request_id=request_id,
+                user_id=who.user_id, reason=blocked)
+            finish_metrics(stats, 200)
+            spawn(after_turn(req, stats, "I can't share that.", True, 200))
+            return JSONResponse({"text": "I can't share that.", "blocked": True, **public_stats(stats)},
+                                headers={"Server-Timing": server_timing(stats)})
+
         finish_metrics(stats, status)
-        return JSONResponse({"error": "upstream", "detail": exc.message}, status_code=status)
-
-    if blocked:
-        emit_metrics(SafetyBlocks=1)
-        log(event="safety_block", stage="output", user_id=req.user_id, reason=blocked)
-        finish_metrics(stats, 200)
-        return {"text": "I can't share that.", "blocked": True, **public_stats(stats)}
-
-    finish_metrics(stats, status)
-    return {"text": "".join(parts), "blocked": False, **public_stats(stats)}
-
-
-def public_stats(stats: dict) -> dict:
-    return {
-        "output_tokens": stats["output_tokens"],
-        "thinking_tokens": stats["thinking_tokens"],
-        "ttft_ms": round(stats["ttft_ms"], 1) if stats["ttft_ms"] is not None else None,
-        "total_ms": stats.get("total_ms"),
-        "tokens_per_second": stats.get("tokens_per_second"),
-    }
+        text = "".join(parts)
+        spawn(after_turn(req, stats, text, False, status))
+        return JSONResponse({"text": text, "blocked": False, **public_stats(stats)},
+                            headers={"Server-Timing": server_timing(stats)})
+    finally:
+        if not handed_off:
+            ticket.release()
 
 
 def sse(obj: dict) -> str:
     return "data: {}\n\n".format(json.dumps(obj))
 
 
-async def stream_events(req: ChatRequest, stats: dict):
+async def stream_events(req: ChatRequest, stats: dict, ticket: Ticket):
     status = 200
+    parts = []
+    blocked = False
     try:
         async for kind, value in generate(req, stats):
             if kind == "delta":
+                parts.append(value)
                 yield sse({"type": "delta", "text": value})
             elif kind == "blocked":
                 # The tokens before this point were ALREADY sent to the client.
                 # Streaming and output filtering pull in opposite directions.
+                blocked = True
                 emit_metrics(SafetyBlocks=1)
-                log(event="safety_block", stage="output_stream", user_id=req.user_id, reason=value)
+                log(event="safety_block", stage="output_stream", request_id=stats["request_id"],
+                    user_id=stats["user_id"], reason=value)
                 yield sse({"type": "error", "error": "blocked", "reason": value})
                 return
     except UpstreamError as exc:
         status = exc.status
         yield sse({"type": "error", "error": "upstream", "status": exc.status, "detail": exc.message})
     finally:
+        ticket.release()
         finish_metrics(stats, status)
+        # Scheduled, not awaited: this block can run during a client
+        # disconnect, where awaiting is not safe.
+        spawn(after_turn(req, stats, "I can't share that." if blocked else "".join(parts), blocked, status))
     yield sse({"type": "done", **public_stats(stats)})
+
+
+@app.get("/v1/conversations/{conversation_id}")
+async def get_conversation(conversation_id: str, user_id: str = "anonymous",
+                           authorization: Optional[str] = Header(default=None)):
+    try:
+        who = await authenticator.identify(authorization, user_id)
+    except AuthError as exc:
+        return reject(exc.status, {"error": exc.error, "detail": exc.detail})
+    turns = await conversations.all_turns(conversation_id)
+    if not turns:
+        raise HTTPException(status_code=404)
+    if owner_of(turns) != who.user_id:
+        raise HTTPException(status_code=403)
+    return {"conversation_id": conversation_id, "turns": turns}
 
 
 # ----------------------------------------------------------------------------
 # Debug endpoints (proxy llama-server internals)
 # ----------------------------------------------------------------------------
+SLOT_FIELDS_KEPT = ("id", "id_task", "is_processing", "n_ctx", "speculative")
+
+
 @app.get("/debug/slots")
 async def debug_slots():
-    """SPEC question: this is exposed on the PUBLIC ALB. Should it be?"""
-    if not EXPOSE_DEBUG:
+    """SPEC answer: the full output is public on the ALB and shows other
+    users' prompts and settings. Default on AWS: "redacted", which keeps what
+    the load-test procedure reads (is_processing, n_ctx) and nothing else."""
+    if not EXPOSE_DEBUG or DEBUG_SLOTS_MODE == "off":
         raise HTTPException(status_code=404)
     resp = await client.get(INFERENCE_URL + "/slots", timeout=5.0)
-    return JSONResponse(resp.json(), status_code=resp.status_code)
+    data = resp.json()
+    if DEBUG_SLOTS_MODE == "redacted" and isinstance(data, list):
+        data = [{k: s[k] for k in SLOT_FIELDS_KEPT if k in s} for s in data]
+    return JSONResponse(data, status_code=resp.status_code)
 
 
 @app.get("/debug/metrics")
@@ -494,4 +807,14 @@ async def debug_config():
         "inference_read_timeout_s": INFERENCE_READ_TIMEOUT_S,
         "safety_mode": SAFETY_MODE,
         "enable_thinking": ENABLE_THINKING,
+        "auth_mode": authenticator.mode,
+        "max_tokens_cap": MAX_TOKENS_CAP,
+        "admission_max_inflight": ADMISSION_MAX_INFLIGHT,
+        "in_flight": admission.in_flight,
+        "admitted_total": admission.admitted_total,
+        "admission_rejected_total": admission.rejected_total,
+        "rate_limiter": rate_limiter.describe(),
+        "conversations": type(conversations).__name__,
+        "history_turns": HISTORY_TURNS,
+        "debug_slots_mode": DEBUG_SLOTS_MODE,
     }

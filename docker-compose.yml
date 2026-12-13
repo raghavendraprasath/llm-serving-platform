@@ -23,6 +23,16 @@ services:
       ENABLE_THINKING: "false"
       EMIT_METRICS: "false"
       EXPOSE_DEBUG: "true"
+      # Design extensions. The AWS tables are left empty locally, so the
+      # gateway uses in-memory versions: conversation store + outbox (events
+      # are logged), and token buckets kept in the process.
+      MAX_TOKENS_CAP: "256"
+      ADMISSION_MAX_INFLIGHT: "6"     # 4 local slots + 2 waiting
+      RATE_LIMIT_INPUT_TOKENS_PER_MIN: "12000"
+      RATE_LIMIT_OUTPUT_TOKENS_PER_MIN: "4000"
+      HISTORY_TURNS: "4"
+      AUTH_MODE: "off"                # no Cognito pool on a laptop
+      DEBUG_SLOTS_MODE: "full"
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
