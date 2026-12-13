@@ -1,4 +1,4 @@
-# INFO7375 Capstone Core: LLM Serving ("Design Claude")
+# LLM Serving ("Design Claude")
 
 This repo is the working core of the capstone. It serves a small language
 model (Qwen3.5-2B, Q4_K_M GGUF) with llama.cpp on CPU in ECS Fargate, behind
