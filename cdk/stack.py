@@ -92,14 +92,15 @@ METRIC_NAMESPACE = "INFO7375/LLM"
 # SPEC defaults. Each one can be overridden with -c name=value.
 DEFAULTS = {
     # Inference tier sizing
-    "inference_cpu": "4096",          # SPEC: Fargate vCPU units (4096 = 4 vCPU)
-    "inference_memory": "8192",       # SPEC: MiB. Model + KV cache must fit.
+    "inference_cpu": "8192",          # SPEC: Fargate vCPU units (8192 = 8 vCPU). Sizing sweep:
+                                      #       best tokens per dollar (8 slots: ~96-111 tok/s)
+    "inference_memory": "16384",      # SPEC: MiB. Model + KV cache must fit.
     "inference_count": "1",           # SPEC: number of inference tasks (minimum)
     "inference_max_count": "1",       # SPEC: autoscaling ceiling. 1 = autoscaling off.
                                       #       Scenario E: -c inference_max_count=2
-    "inference_slots": "4",           # SPEC: llama-server --parallel (decode slots)
-    "inference_ctx": "8192",          # SPEC: total --ctx-size, SPLIT across slots
-    "inference_threads": "4",         # SPEC: --threads, usually = vCPU count
+    "inference_slots": "8",           # SPEC: llama-server --parallel (decode slots)
+    "inference_ctx": "16384",         # SPEC: total --ctx-size, SPLIT across slots (2048 each)
+    "inference_threads": "8",         # SPEC: --threads, usually = vCPU count
     "scale_target_slots_busy": "3",   # SPEC: add a task when avg busy slots > this
     # Gateway tier sizing and behavior
     "gateway_cpu": "512",             # SPEC
@@ -112,9 +113,9 @@ DEFAULTS = {
     "admission_queue_buffer": "2",    # SPEC: requests allowed to wait in llama-server
     "rate_limit_input_tokens_per_min": "12000",   # SPEC: ITPM per user (0 = off). Scenario B's
                                       #       long prompts (~3,000 tokens) hit this after 4.
-    "rate_limit_output_tokens_per_min": "4000",   # SPEC: OTPM per user (0 = off). Above the
-                                      #       ~2,000 tokens/min one task can generate, so the
-                                      #       TAs' single-user Artillery test meets admission
+    "rate_limit_output_tokens_per_min": "8000",   # SPEC: OTPM per user (0 = off). Above the
+                                      #       ~6,000 tokens/min one 8-slot task can generate, so
+                                      #       the TAs' single-user Artillery test meets admission
                                       #       control first, not this limit.
     "history_turns": "4",             # SPEC: stored turns replayed into the prompt
     "debug_slots_mode": "redacted",   # SPEC: full | redacted | off. Full output leaks other

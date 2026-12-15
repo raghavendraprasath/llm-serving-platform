@@ -62,12 +62,15 @@ def inference_env(t):
 print("DEFAULTS (what we deploy for the TA test)")
 t = template()
 env = gateway_env(t)
-check("admission limit = slots x tasks + buffer = 4 x 1 + 2 = 6", env.get("ADMISSION_MAX_INFLIGHT") == "6"
-      and t["Outputs"]["AdmissionMaxInflight"]["Value"] == "6")
-check("4 slots, 8192 context (2048 per slot), 4 threads", inference_env(t).get("LLAMA_PARALLEL") == "4"
-      and inference_env(t).get("LLAMA_CTX") == "8192" and inference_env(t).get("LLAMA_THREADS") == "4")
-check("output cap 256, ITPM 12000, OTPM 4000", env.get("MAX_TOKENS_CAP") == "256"
-      and env.get("RATE_LIMIT_INPUT_TOKENS_PER_MIN") == "12000" and env.get("RATE_LIMIT_OUTPUT_TOKENS_PER_MIN") == "4000")
+check("admission limit = slots x tasks + buffer = 8 x 1 + 2 = 10", env.get("ADMISSION_MAX_INFLIGHT") == "10"
+      and t["Outputs"]["AdmissionMaxInflight"]["Value"] == "10")
+check("8 vCPU / 16 GiB, 8 slots, 16384 context (2048 per slot), 8 threads (sizing sweep)",
+      inference_env(t).get("LLAMA_PARALLEL") == "8" and inference_env(t).get("LLAMA_CTX") == "16384"
+      and inference_env(t).get("LLAMA_THREADS") == "8" and any(
+          td["Properties"].get("Cpu") == "8192" and td["Properties"].get("Memory") == "16384"
+          for td in of_type(t, "AWS::ECS::TaskDefinition").values()))
+check("output cap 256, ITPM 12000, OTPM 8000", env.get("MAX_TOKENS_CAP") == "256"
+      and env.get("RATE_LIMIT_INPUT_TOKENS_PER_MIN") == "12000" and env.get("RATE_LIMIT_OUTPUT_TOKENS_PER_MIN") == "8000")
 check("auth optional (Artillery sends no token), /debug/slots redacted, safety input_output",
       env.get("AUTH_MODE") == "optional" and env.get("DEBUG_SLOTS_MODE") == "redacted" and env.get("SAFETY_MODE") == "input_output")
 check("the gateway knows every table it needs", all(k in env for k in ("RATE_LIMIT_TABLE", "CONVERSATIONS_TABLE", "OUTBOX_TABLE")))

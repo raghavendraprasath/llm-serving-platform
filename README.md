@@ -1,4 +1,4 @@
-# LLM Serving Platform ("Design Claude")
+# LLM Serving Platform
 
 A production-style serving platform for a small language model on AWS. It runs
 Qwen3.5-2B (Q4_K_M GGUF) with llama.cpp on CPU in ECS Fargate, behind a FastAPI
@@ -29,7 +29,7 @@ The whole stack is defined in AWS CDK (Python) and deploys with one command.
                  |  internal ALB :8080 (least outstanding requests)          |
                  |      |                                                    |
                  |      v                                                    |
-                 |  Inference task (Fargate, 4 vCPU, 8 GiB)                  |
+                 |  Inference task (Fargate, 8 vCPU, 16 GiB)                 |
                  |   - ModelFetcher init container: S3 -> /models            |
                  |   - llama-server: --parallel N decode slots, --metrics    |
                  +-----------------------------------------------------------+
@@ -104,18 +104,25 @@ One request holds one decode slot for its whole generation, and busy slots
 share the same vCPUs, so adding slots raises total throughput but slows each
 request. `scripts/measure_throughput.py` measures both effects.
 
-Measured on one 4 vCPU Fargate task, 4 slots, 200 output tokens:
+The task size comes from a sizing sweep across 2, 4, 8 and 16 vCPUs and 2 to 8
+slots ([docs/inference-sizing-sweep.md](docs/inference-sizing-sweep.md)),
+200 output tokens per request:
 
-| Metric | Value |
-|---|---|
-| Single request | 13.1 tokens/s, 15.6 s, TTFT 124 ms |
-| 4 concurrent | 8.3 tokens/s each, 24.5 s, TTFT 295 ms |
-| Aggregate throughput | 32.7 tokens/s (63% scaling efficiency) |
-| Sustainable rate | 0.16 requests/s |
+| Config | Single request | Aggregate | Sustainable rate | Tokens per $ (saturated) |
+|---|---|---|---|---|
+| 4 vCPU, 4 slots | 13-16 tok/s | 33-34 tok/s | ~0.17 req/s | ~0.63 M |
+| **8 vCPU, 8 slots (default)** | **24-28 tok/s** | **96-111 tok/s** | **~0.5 req/s** | **~0.9-1.0 M** |
+| 16 vCPU, 8 slots | 37 tok/s | 47-55 tok/s | ~0.26 req/s | ~0.24 M |
 
-Without admission control, a load of 0.5 requests/s for 60 s (about 3 times
-capacity) produced 11 successful responses and 19 ALB 504s after a full
-60-second wait, while the server still computed every queued request.
+More vCPUs make a single request faster all the way to 16, but slots are what
+raise total throughput, and 16 vCPUs collapsed under concurrency (18% scaling
+efficiency, reproduced on three tasks). 8 vCPU with 8 slots gives the most
+tokens per dollar.
+
+Without admission control, the 4 vCPU configuration under 0.5 requests/s for
+60 s (about 3 times its capacity) produced 11 successful responses and 19 ALB
+504s after a full 60-second wait, while the server still computed every queued
+request.
 Admission control turns that overflow into immediate 429s.
 
 ## Design decisions
