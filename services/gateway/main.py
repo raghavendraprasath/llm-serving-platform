@@ -390,7 +390,8 @@ def system_prompt_for(req: ChatRequest) -> str:
     """The operator's prompt first, with today's date (a small model otherwise
     guesses it); the user's preferences after it, marked as lower priority.
     Preferences can change style, never the rules above."""
-    base = SYSTEM_PROMPT + "\nToday's date is " + time.strftime("%B %d, %Y", time.gmtime()) + "."
+    base = (SYSTEM_PROMPT + "\nToday's date is " + time.strftime("%B %d, %Y", time.gmtime())
+            + ". Mention the date only when the user asks about dates or time.")
     prefs = (req.instructions or "").strip()
     if not prefs:
         return base
