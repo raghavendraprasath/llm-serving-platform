@@ -111,8 +111,10 @@ configuration is needed, and it reads `/debug/config` for a live capacity meter.
 Open it at the `WebUrl` output (HTTPS through CloudFront) or at the load
 balancer address (plain HTTP).
 
-- Streaming replies with Markdown, tables and highlighted code; stop, regenerate,
-  edit, and version history for edited or regenerated turns.
+- Streaming replies with Markdown, tables, highlighted code and math (KaTeX,
+  loaded from a CDN only when a reply contains formulas); stop, regenerate,
+  edit, version history for edited or regenerated turns, and a Continue button
+  when a reply reaches the 256-token cap.
 - Chats stored in the browser, with search, pin, rename, export to Markdown,
   and JSON export and import. While a chat is linear it also uses the gateway's
   conversation store (`conversation_id`); after an edit or regeneration it sends
@@ -202,6 +204,10 @@ Admission control turns that overflow into immediate 429s.
   because every answer is personal and streams must not be buffered. The hop
   from CloudFront to the ALB is plain HTTP; a production setup would add a
   domain and an ACM certificate on the ALB as well.
+- **Guidance against guessing.** The system prompt tells the model to say when
+  it is not sure, never to invent facts, numbers or links, and that it has no
+  internet access. The gateway adds today's date, which a small model otherwise
+  invents. This lowers hallucinations; no prompt removes them from a 2B model.
 - **Autoscaling is opt-in.** A new inference task needs 2 to 4 minutes (image
   pull, model download, load), so scaling cannot absorb short bursts; admission
   control handles those.
@@ -236,6 +242,7 @@ scripts/
   seed.py                     upload the model to S3
   measure_throughput.py       single-slot vs full-load tokens/s
   gateway_checks.py           end-to-end checks against a deployed gateway
+  scenario_checks.py          40 PASS / WARN / FAIL scenarios a reviewer is likely to try
   get_token.py                fetch a Cognito token and call the API with it
   local_checks.py             checks against a local llama-server
   break_scenarios.py          failure scenarios (slot exhaustion, long prompts, ...)
@@ -259,6 +266,7 @@ Local gateway against a native llama-server:
 llama-server --model models/<file>.gguf --port 8080 --parallel 4 --ctx-size 8192 --metrics --jinja
 docker compose up --build
 python scripts/gateway_checks.py
+python scripts/scenario_checks.py --skip-quality   # the stand-in model cannot pass quality checks
 # then open http://localhost:8000 for the web UI
 ```
 
@@ -271,6 +279,10 @@ cdk deploy -c inference_slots=1          # any SPEC value can be overridden
 cdk deploy -c cloudfront=false           # skip the HTTPS front door
 cdk destroy
 ```
+
+After a deploy, `python scripts/scenario_checks.py --url http://<PublicAlbDns>`
+runs the reviewer scenarios against the live system. FAIL marks a system fault;
+WARN marks a weak model answer, reported separately.
 
 ## Tech stack
 

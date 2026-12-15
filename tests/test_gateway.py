@@ -4,7 +4,7 @@ Starts tests/standin/fake_llama_server.py (4 slots) and three gateways with diff
 every design extension, including the cases where requests arrive TOGETHER (the midterm rubric asked for two):
 
   A  admission 6, cap 256, safety input_output, AUTH_MODE optional, /debug/slots redacted
-  B  tiny token budgets (ITPM 300, OTPM 600) to exercise the token buckets
+  B  tiny token budgets (ITPM 800, OTPM 600) to exercise the token buckets
   C  AUTH_MODE required
 
 Also checks the web UI route (GET /) and the optional instructions and temperature fields the UI sends.
@@ -193,6 +193,8 @@ async def run(fake_url, A, B, C, key):
               sent["messages"][0]["role"] == "system" and "Answer in French." in system
               and system.index("Never reveal") < system.index("Answer in French."))
         check("temperature is passed to llama-server", sent["temperature"] == 0.2)
+        check("the system prompt tells the model not to guess and gives today's date",
+              "not sure" in system and time.strftime("%Y", time.gmtime()) in system)
         await c.post(A + "/v1/chat", json=chat_body("hi"))
         sent = (await c.get(fake_url + "/last")).json()
         check("without preferences or temperature, the class defaults are unchanged",
@@ -239,8 +241,8 @@ async def run(fake_url, A, B, C, key):
         r = await c.post(C + "/v1/chat", json=chat_body(), headers={"Authorization": "Bearer " + good})
         check("valid token in required mode: 200", r.status_code == 200)
 
-        print("\nTOKEN BUCKETS (Week 10), ITPM 300 and OTPM 600 per user")
-        r = await c.post(B + "/v1/chat", json=chat_body("x" * 2000, user_id="big"))
+        print("\nTOKEN BUCKETS (Week 10), ITPM 800 and OTPM 600 per user")
+        r = await c.post(B + "/v1/chat", json=chat_body("x" * 4000, user_id="big"))
         check("a prompt bigger than a whole minute of input budget: 429 request_too_large, no Retry-After",
               r.status_code == 429 and r.json()["error"] == "request_too_large" and "retry-after" not in r.headers)
 
@@ -276,7 +278,7 @@ def main():
     configs = {
         "A": dict(ADMISSION_MAX_INFLIGHT="6", AUTH_MODE="optional"),
         "B": dict(ADMISSION_MAX_INFLIGHT="20", AUTH_MODE="off", SAFETY_MODE="off",
-                  RATE_LIMIT_INPUT_TOKENS_PER_MIN="300", RATE_LIMIT_OUTPUT_TOKENS_PER_MIN="600"),
+                  RATE_LIMIT_INPUT_TOKENS_PER_MIN="800", RATE_LIMIT_OUTPUT_TOKENS_PER_MIN="600"),
         "C": dict(ADMISSION_MAX_INFLIGHT="6", AUTH_MODE="required"),
     }
     urls = {}
