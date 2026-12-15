@@ -166,5 +166,24 @@ check("-c rate_limit_input_tokens_per_min=0 turns the input bucket off (Scenario
       gateway_env(t).get("RATE_LIMIT_INPUT_TOKENS_PER_MIN") == "0")
 check("-c auth_mode=required reaches the gateway", gateway_env(t).get("AUTH_MODE") == "required")
 
+print("\nHTTPS FRONT DOOR (Week 7 CloudFront)")
+from aws_cdk import aws_cloudfront as _cf  # noqa: E402
+t = template()
+dists = list(of_type(t, "AWS::CloudFront::Distribution").values())
+cfg = dists[0]["Properties"]["DistributionConfig"] if dists else {}
+beh = cfg.get("DefaultCacheBehavior", {})
+origin = (cfg.get("Origins") or [{}])[0].get("CustomOriginConfig", {})
+check("one CloudFront distribution in front of the public ALB", len(dists) == 1 and "PublicAlb" in json.dumps(cfg.get("Origins")))
+check("viewers are redirected to HTTPS and every HTTP method passes through",
+      beh.get("ViewerProtocolPolicy") == "redirect-to-https" and len(beh.get("AllowedMethods", [])) == 7)
+check("caching is disabled, so personal answers and SSE streams are never cached or buffered",
+      beh.get("CachePolicyId") == _cf.CachePolicy.CACHING_DISABLED.cache_policy_id and beh.get("Compress") is False)
+check("the origin is the ALB over HTTP with a 60 s read timeout",
+      origin.get("OriginProtocolPolicy") == "http-only" and origin.get("OriginReadTimeout") == 60)
+check("output WebUrl gives the https address", "WebUrl" in t["Outputs"])
+t = template(cloudfront="false")
+check("-c cloudfront=false removes it (fallback if the account cannot create CloudFront yet)",
+      not of_type(t, "AWS::CloudFront::Distribution") and "WebUrl" not in t["Outputs"])
+
 print("\n{} of {} checks passed".format(sum(RESULTS), len(RESULTS)))
 raise SystemExit(0 if all(RESULTS) else 1)

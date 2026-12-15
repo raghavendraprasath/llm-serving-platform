@@ -6,8 +6,9 @@ gateway that handles everything a hosted assistant API needs around the model:
 authentication, admission control, token-based rate limiting, safety
 filtering, conversation storage, usage metering, and observability.
 The whole stack is defined in AWS CDK (Python) and deploys with one command.
-The gateway also serves a chat web UI at `/`, so the deployed load balancer
-address is a working assistant anyone can open in a browser.
+The gateway also serves a chat web UI at `/`, and a CloudFront distribution
+gives it an HTTPS address, so the deployment is a working assistant anyone can
+open in a browser.
 
 ## Architecture
 
@@ -15,6 +16,8 @@ address is a working assistant anyone can open in a browser.
                  +-----------------------------------------------------------+
                  |  VPC (2 AZ, 1 NAT, S3 + DynamoDB gateway endpoints)       |
                  |                                                           |
+  browser --HTTPS--> CloudFront (no caching) --HTTP--+
+                                                    v
   client ------->|  public ALB :80                                           |
   (token or      |      |                                                    |
    user_id)      |      v                                                    |
@@ -105,6 +108,8 @@ prompts redacted).
 `services/gateway/static/index.html` is a single self-contained page that the
 gateway serves at `GET /`. It calls `/v1/chat` on the same origin, so no CORS
 configuration is needed, and it reads `/debug/config` for a live capacity meter.
+Open it at the `WebUrl` output (HTTPS through CloudFront) or at the load
+balancer address (plain HTTP).
 
 - Streaming replies with Markdown, tables and highlighted code; stop, regenerate,
   edit, and version history for edited or regenerated turns.
@@ -116,9 +121,23 @@ configuration is needed, and it reads `/debug/config` for a live capacity meter.
   every reply (from the gateway's `done` event), a meter of in-flight requests
   against the admission limit, a countdown and automatic retry on `429`, and a
   specific message for each safety block, token-budget limit, and upstream error.
-- Text file attachments, voice dictation, personal instructions, temperature,
-  light and dark themes, keyboard shortcuts, and a demo mode that simulates
-  replies when the stack is not deployed.
+- Projects that group chats under shared instructions, an artifacts library of
+  every code block and page the model wrote (HTML and SVG run in a sandboxed
+  preview), and temporary chats that are saved neither in the browser nor in
+  the conversation store.
+- Response styles (concise, explanatory, formal, friendly), response length
+  presets that map to `max_tokens`, personal instructions, and a memory of short
+  facts. All of it travels in the `instructions` field, inside the server's
+  1,000-character limit.
+- Voice mode (speech in, speech out) and read aloud, a usage page with tokens
+  used against the per-user budget, notifications for replies that finish in a
+  background tab, export to Markdown, print or save as PDF, and JSON backup.
+- Text file attachments, voice dictation, temperature, light and dark themes,
+  keyboard shortcuts, and a demo mode that simulates replies when the stack is
+  not deployed.
+
+The microphone, voice mode and notifications need the HTTPS address: browsers
+allow them only in a secure context.
 
 Each browser sends a random anonymous `user_id`, so in `optional` auth mode every
 visitor has their own token budget and conversations. An access token can be
@@ -178,6 +197,11 @@ Admission control turns that overflow into immediate 429s.
   idempotent on `event_id` because delivery is at least once.
 - **Server-side conversation history.** The client cannot rewrite what the
   assistant said, which removes a known prompt-injection channel.
+- **HTTPS at the edge, not on the ALB.** CloudFront's default certificate gives
+  the web UI an HTTPS address without owning a domain. Caching is disabled
+  because every answer is personal and streams must not be buffered. The hop
+  from CloudFront to the ALB is plain HTTP; a production setup would add a
+  domain and an ACM certificate on the ALB as well.
 - **Autoscaling is opt-in.** A new inference task needs 2 to 4 minutes (image
   pull, model download, load), so scaling cannot absorb short bursts; admission
   control handles those.
@@ -226,7 +250,7 @@ Tests (no AWS account needed):
 
 ```
 pip install -r tests/requirements.txt -r cdk/requirements.txt
-python tests/run_all.py          # 118 checks
+python tests/run_all.py          # 124 checks
 ```
 
 Local gateway against a native llama-server:
@@ -244,6 +268,7 @@ Deploy to AWS (Docker running, model uploaded with `scripts/seed.py`):
 cd cdk
 cdk deploy -c model_bucket=<bucket> -c model_key=models/<file>.gguf
 cdk deploy -c inference_slots=1          # any SPEC value can be overridden
+cdk deploy -c cloudfront=false           # skip the HTTPS front door
 cdk destroy
 ```
 

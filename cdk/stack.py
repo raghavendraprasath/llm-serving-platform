@@ -58,6 +58,8 @@ from aws_cdk import (
     Duration,
     RemovalPolicy,
     Stack,
+    aws_cloudfront as cloudfront,
+    aws_cloudfront_origins as origins,
     aws_cloudwatch as cw,
     aws_cloudwatch_actions as cw_actions,
     aws_dynamodb as dynamodb,
@@ -124,6 +126,8 @@ DEFAULTS = {
     # Network / lifecycle
     "alb_idle_timeout_s": "60",       # SPEC: applies to BOTH ALBs
     "health_grace_s": "240",          # SPEC: seconds before ECS trusts health checks
+    "cloudfront": "true",             # SPEC: HTTPS front door for the web UI (Week 7). "false"
+                                      #       skips it if the account cannot create CloudFront yet.
     # Fan-out
     "queue_age_alarm_s": "300",       # SPEC: alarm when oldest message is older than this
 }
@@ -600,6 +604,37 @@ class LlmServingStack(Stack):
         )
 
         # ------------------------------------------------------------------
+        # HTTPS front door (Week 7 CDN pattern). The public ALB serves plain
+        # HTTP: browsers warn on HTTP pages and refuse the microphone there.
+        # CloudFront gives the web UI an https:// address with its default
+        # certificate, so no domain is needed. Caching is OFF: every answer is
+        # personal, and server-sent events must pass through unbuffered.
+        # POST requests keep their Authorization header. Artillery and the
+        # scripts still call the ALB directly, so measurements are unchanged.
+        # ------------------------------------------------------------------
+        web_cdn = None
+        if ctx("cloudfront") == "true":
+            web_cdn = cloudfront.Distribution(
+                self,
+                "WebCdn",
+                comment="HTTPS front door for the LLM gateway and its web UI",
+                price_class=cloudfront.PriceClass.PRICE_CLASS_100,
+                default_behavior=cloudfront.BehaviorOptions(
+                    origin=origins.LoadBalancerV2Origin(
+                        public_alb,
+                        protocol_policy=cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+                        read_timeout=Duration.seconds(60),     # the ALB idle timeout; replies stream in well under it
+                        keepalive_timeout=Duration.seconds(60),
+                    ),
+                    viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+                    allowed_methods=cloudfront.AllowedMethods.ALLOW_ALL,
+                    cache_policy=cloudfront.CachePolicy.CACHING_DISABLED,
+                    origin_request_policy=cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+                    compress=False,
+                ),
+            )
+
+        # ------------------------------------------------------------------
         # Dashboard
         # ------------------------------------------------------------------
         def alb_metric(alb, name, stat, label):
@@ -730,6 +765,9 @@ class LlmServingStack(Stack):
         # Outputs
         # ------------------------------------------------------------------
         CfnOutput(self, "PublicAlbDns", value=public_alb.load_balancer_dns_name)
+        if web_cdn is not None:
+            CfnOutput(self, "WebUrl", value="https://" + web_cdn.distribution_domain_name,
+                      description="The chat web UI over HTTPS (CloudFront in front of the public ALB)")
         CfnOutput(self, "ClusterName", value=cluster.cluster_name)
         CfnOutput(self, "GatewayServiceName", value=gw_service.service_name)
         CfnOutput(self, "InferenceServiceName", value=inf_service.service_name)
