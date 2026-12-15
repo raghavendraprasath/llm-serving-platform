@@ -34,7 +34,7 @@ SCENARIOS = {
         "steps": [
             "Open the dashboard. Watch 'Slots: busy vs queued' and 'Time to first token'.",
             "Run load-test-containment.yml, then load-test.yml (RUNBOOK step 8).",
-            "Reset to inference_slots=4 and run load-test-containment.yml again.",
+            "Reset (break_scenarios.py reset --apply, back to 8 slots) and run load-test-containment.yml again.",
         ],
         "observe": [
             "RequestsQueued climbs while SlotsBusy sits at 1.",

@@ -58,6 +58,7 @@ from aws_cdk import (
     Duration,
     RemovalPolicy,
     Stack,
+    aws_certificatemanager as acm,
     aws_cloudfront as cloudfront,
     aws_cloudfront_origins as origins,
     aws_cloudwatch as cw,
@@ -70,6 +71,8 @@ from aws_cdk import (
     aws_lambda as _lambda,
     aws_lambda_event_sources as event_sources,
     aws_logs as logs,
+    aws_route53 as route53,
+    aws_route53_targets as r53_targets,
     aws_s3 as s3,
     aws_sns as sns,
     aws_sns_subscriptions as subs,
@@ -128,6 +131,9 @@ DEFAULTS = {
     "health_grace_s": "240",          # SPEC: seconds before ECS trusts health checks
     "cloudfront": "true",             # SPEC: HTTPS front door for the web UI (Week 7). "false"
                                       #       skips it if the account cannot create CloudFront yet.
+    "web_domain": "",                 # SPEC: optional own address for the web UI, e.g. relay.example.com.
+    "hosted_zone_id": "",             #       Needs the Route 53 hosted zone that owns it (its ID
+    "hosted_zone_name": "",           #       and name). The certificate is issued in us-east-1.
     # Fan-out
     "queue_age_alarm_s": "300",       # SPEC: alarm when oldest message is older than this
 }
@@ -613,11 +619,24 @@ class LlmServingStack(Stack):
         # scripts still call the ALB directly, so measurements are unchanged.
         # ------------------------------------------------------------------
         web_cdn = None
+        web_domain = ctx("web_domain").strip().lower().rstrip(".")
         if ctx("cloudfront") == "true":
+            zone = cert = None
+            if web_domain:
+                # Own address: a DNS-validated certificate (Route 53 writes the
+                # validation record itself) and alias records to CloudFront.
+                if not (ctx("hosted_zone_id") and ctx("hosted_zone_name")):
+                    raise ValueError("web_domain needs -c hosted_zone_id=... and -c hosted_zone_name=...")
+                zone = route53.HostedZone.from_hosted_zone_attributes(
+                    self, "WebZone", hosted_zone_id=ctx("hosted_zone_id"), zone_name=ctx("hosted_zone_name"))
+                cert = acm.Certificate(self, "WebCert", domain_name=web_domain,
+                                       validation=acm.CertificateValidation.from_dns(zone))
             web_cdn = cloudfront.Distribution(
                 self,
                 "WebCdn",
                 comment="HTTPS front door for the LLM gateway and its web UI",
+                domain_names=[web_domain] if web_domain else None,
+                certificate=cert,
                 price_class=cloudfront.PriceClass.PRICE_CLASS_100,
                 default_behavior=cloudfront.BehaviorOptions(
                     origin=origins.LoadBalancerV2Origin(
@@ -633,6 +652,10 @@ class LlmServingStack(Stack):
                     compress=False,
                 ),
             )
+            if web_domain:
+                alias = route53.RecordTarget.from_alias(r53_targets.CloudFrontTarget(web_cdn))
+                route53.ARecord(self, "WebAlias", zone=zone, record_name=web_domain + ".", target=alias)
+                route53.AaaaRecord(self, "WebAliasV6", zone=zone, record_name=web_domain + ".", target=alias)
 
         # ------------------------------------------------------------------
         # Dashboard
@@ -766,7 +789,7 @@ class LlmServingStack(Stack):
         # ------------------------------------------------------------------
         CfnOutput(self, "PublicAlbDns", value=public_alb.load_balancer_dns_name)
         if web_cdn is not None:
-            CfnOutput(self, "WebUrl", value="https://" + web_cdn.distribution_domain_name,
+            CfnOutput(self, "WebUrl", value="https://" + (web_domain or web_cdn.distribution_domain_name),
                       description="The chat web UI over HTTPS (CloudFront in front of the public ALB)")
         CfnOutput(self, "ClusterName", value=cluster.cluster_name)
         CfnOutput(self, "GatewayServiceName", value=gw_service.service_name)

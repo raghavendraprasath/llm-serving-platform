@@ -203,7 +203,9 @@ Admission control turns that overflow into immediate 429s.
   the web UI an HTTPS address without owning a domain. Caching is disabled
   because every answer is personal and streams must not be buffered. The hop
   from CloudFront to the ALB is plain HTTP; a production setup would add a
-  domain and an ACM certificate on the ALB as well.
+  certificate on the ALB as well. With `-c web_domain`, the stack issues a
+  DNS-validated certificate and points the name at CloudFront; the domain and
+  its hosted zone live outside the stack, so they survive `cdk destroy`.
 - **Guidance against guessing.** The system prompt tells the model to say when
   it is not sure, never to invent facts, numbers or links, and that it has no
   internet access. The gateway adds today's date, which a small model otherwise
@@ -253,11 +255,15 @@ docker-compose.yml            local gateway
 
 ## Running it
 
+[RUNBOOK.md](RUNBOOK.md) walks through everything step by step: prerequisites,
+uploading the model, deploying, the checks and load tests, the break scenarios
+and teardown. The short version:
+
 Tests (no AWS account needed):
 
 ```
 pip install -r tests/requirements.txt -r cdk/requirements.txt
-python tests/run_all.py          # 124 checks
+python tests/run_all.py          # 128 checks
 ```
 
 Local gateway against a native llama-server:
@@ -277,6 +283,8 @@ cd cdk
 cdk deploy -c model_bucket=<bucket> -c model_key=models/<file>.gguf
 cdk deploy -c inference_slots=1          # any SPEC value can be overridden
 cdk deploy -c cloudfront=false           # skip the HTTPS front door
+cdk deploy -c web_domain=relay.example.com -c hosted_zone_id=<id> -c hosted_zone_name=example.com
+                                         # serve the web UI at your own address
 cdk destroy
 ```
 
