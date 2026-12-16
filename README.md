@@ -10,6 +10,9 @@ The gateway also serves a chat web UI at `/`, and a CloudFront distribution
 gives it an HTTPS address, so the deployment is a working assistant anyone can
 open in a browser.
 
+The assistant is called **Qlaude**, a blend of Qwen, the model it serves, and
+Claude. It is a course project and is not affiliated with Anthropic or Alibaba.
+
 ## Architecture
 
 ```
@@ -283,7 +286,7 @@ cd cdk
 cdk deploy -c model_bucket=<bucket> -c model_key=models/<file>.gguf
 cdk deploy -c inference_slots=1          # any SPEC value can be overridden
 cdk deploy -c cloudfront=false           # skip the HTTPS front door
-cdk deploy -c web_domain=relay.example.com -c hosted_zone_id=<id> -c hosted_zone_name=example.com
+cdk deploy -c web_domain=qlaude.example.com -c hosted_zone_id=<id> -c hosted_zone_name=example.com
                                          # serve the web UI at your own address
 cdk destroy
 ```

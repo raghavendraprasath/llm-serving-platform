@@ -183,18 +183,18 @@ check("the origin is the ALB over HTTP with a 60 s read timeout",
 check("output WebUrl gives the https address", "WebUrl" in t["Outputs"])
 check("no certificate or DNS records unless a domain is given",
       not of_type(t, "AWS::CertificateManager::Certificate") and not of_type(t, "AWS::Route53::RecordSet"))
-t = template(web_domain="relay.example.com", hosted_zone_id="Z0123456789ABC", hosted_zone_name="example.com")
+t = template(web_domain="qlaude.example.com", hosted_zone_id="Z0123456789ABC", hosted_zone_name="example.com")
 cfg = list(of_type(t, "AWS::CloudFront::Distribution").values())[0]["Properties"]["DistributionConfig"]
 certs = list(of_type(t, "AWS::CertificateManager::Certificate").values())
 records = list(of_type(t, "AWS::Route53::RecordSet").values())
 check("-c web_domain: a DNS-validated certificate for that name, used by CloudFront (SNI)",
-      len(certs) == 1 and certs[0]["Properties"]["DomainName"] == "relay.example.com"
-      and certs[0]["Properties"]["ValidationMethod"] == "DNS" and cfg.get("Aliases") == ["relay.example.com"]
+      len(certs) == 1 and certs[0]["Properties"]["DomainName"] == "qlaude.example.com"
+      and certs[0]["Properties"]["ValidationMethod"] == "DNS" and cfg.get("Aliases") == ["qlaude.example.com"]
       and cfg.get("ViewerCertificate", {}).get("SslSupportMethod") == "sni-only")
 check("-c web_domain: A and AAAA alias records in the given zone, and WebUrl uses the name",
       sorted(r["Properties"]["Type"] for r in records) == ["A", "AAAA"]
       and all(r["Properties"]["HostedZoneId"] == "Z0123456789ABC" for r in records)
-      and t["Outputs"]["WebUrl"]["Value"] == "https://relay.example.com")
+      and t["Outputs"]["WebUrl"]["Value"] == "https://qlaude.example.com")
 t = template(cloudfront="false")
 check("-c cloudfront=false removes it (fallback if the account cannot create CloudFront yet)",
       not of_type(t, "AWS::CloudFront::Distribution") and "WebUrl" not in t["Outputs"])

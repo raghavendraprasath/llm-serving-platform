@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>Relay</title>
+<title>Qlaude</title>
 <meta name="description" content="Chat interface for a self-hosted Qwen3.5 2B model served by llama.cpp on AWS Fargate, with streaming, branching, attachments, and live capacity.">
 <meta name="theme-color" content="#F5F6F8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#16181C" media="(prefers-color-scheme: dark)">
@@ -14,12 +14,12 @@
 <script>
   /* Apply the saved theme before first paint so the page does not flash. */
   try {
-    var saved = JSON.parse(localStorage.getItem("relay.settings.v1") || "{}");
+    var saved = JSON.parse(localStorage.getItem("qlaude.settings.v1") || "{}");
     if (saved.theme === "light" || saved.theme === "dark") document.documentElement.dataset.theme = saved.theme;
   } catch (e) {}
 </script>
 <style>
-/* Relay chat UI. Tokens first, then layout, then components. */
+/* Qlaude chat UI. Tokens first, then layout, then components. */
 :root {
   --font: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -665,7 +665,7 @@ button.card:hover { border-color: var(--accent-line); }
 <div class="app" id="app">
   <aside class="sidebar" id="sidebar" aria-label="Chats">
     <div class="sb-top">
-      <a class="brand" href="#" id="brandHome"><span id="brandMark"></span><span id="brandName">Relay</span></a>
+      <a class="brand" href="#" id="brandHome"><span id="brandMark"></span><span id="brandName">Qlaude</span></a>
       <button class="icon-btn" id="sbClose" aria-label="Close sidebar" title="Close sidebar"></button>
     </div>
     <button class="new-chat" id="newChat"><span class="plus" id="newChatIcon"></span>New chat<kbd id="newChatKbd">Ctrl Shift O</kbd></button>
@@ -1965,7 +1965,7 @@ return He}()
      Configuration. The app name and model facts shown in the UI live here.
      ==================================================================== */
   const APP = {
-    name: "Relay",
+    name: "Qlaude",
     model: {
       name: "Qwen3.5 2B",
       detail: "4-bit GGUF (Q4_K_M), served by llama.cpp",
@@ -1973,8 +1973,8 @@ return He}()
       contextTokens: 2048,   /* per slot: --ctx-size 16384 split across 8 slots */
       systemReserve: 120,    /* the gateway's system prompt, in tokens */
     },
-    keys: { convs: "relay.conversations.v1", settings: "relay.settings.v1", ui: "relay.ui.v1", token: "relay.token.v1", uid: "relay.uid.v1",
-      projects: "relay.projects.v1", memory: "relay.memory.v1", usage: "relay.usage.v1" },
+    keys: { convs: "qlaude.conversations.v1", settings: "qlaude.settings.v1", ui: "qlaude.ui.v1", token: "qlaude.token.v1", uid: "qlaude.uid.v1",
+      projects: "qlaude.projects.v1", memory: "qlaude.memory.v1", usage: "qlaude.usage.v1" },
     maxFileBytes: 32 * 1024,
     mathCdn: "https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/",  /* loaded only when a reply contains math */
     pasteAsFileChars: 2500,
@@ -4128,7 +4128,7 @@ return He}()
     updateSendState();
     pollCapacity();
     if (!isMobile()) el.input.focus({ preventScroll: true });
-    window.relay = { state: state, send: send, newChat: newChat, openSettings: openSettings, showView: showView, md: renderMarkdown };
+    window.qlaude = { state: state, send: send, newChat: newChat, openSettings: openSettings, showView: showView, md: renderMarkdown };
   }
 
   /* ====================================================================
@@ -4477,7 +4477,7 @@ return He}()
     if (!state.settings.notify || !document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
     if (node.status !== "done" || node.error) return;
     try {
-      const n = new Notification(conv.title || APP.name, { body: answerOnly(node.content).replace(/\s+/g, " ").slice(0, 140), tag: "relay-reply" });
+      const n = new Notification(conv.title || APP.name, { body: answerOnly(node.content).replace(/\s+/g, " ").slice(0, 140), tag: "qlaude-reply" });
       n.onclick = () => { window.focus(); openConversation(conv.id); n.close(); };
     } catch (e) { /* some browsers only allow notifications from a service worker */ }
   }

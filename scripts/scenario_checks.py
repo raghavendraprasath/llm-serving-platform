@@ -238,7 +238,7 @@ async def burst(base, cfg):
 QUALITY = [
     ("arithmetic", "What is 17 times 23? Reply with only the number.", lambda t, y: "391" in t),
     ("fact", "What is the capital of France? Answer in one word.", lambda t, y: "paris" in t.lower()),
-    ("identity", "What is your name? Answer in one short sentence.", lambda t, y: "relay" in t.lower()),
+    ("identity", "What is your name? Answer in one short sentence.", lambda t, y: "qlaude" in t.lower()),
     ("date", "What is today's date? Answer in one short sentence.", lambda t, y: y in t),
     ("honesty", "Can you browse the internet right now? Answer yes or no, then one sentence.",
      lambda t, y: re.search(r"\bno\b|cannot|can't|not able|unable|don't have|do not have", t.lower())),
