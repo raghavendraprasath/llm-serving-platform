@@ -1,4 +1,4 @@
-# LLM Serving Platform ("Design Claude")
+# LLM Serving Platform
 
 A production-style serving platform for a small language model on AWS. It runs
 Qwen3.5-2B (Q4_K_M GGUF) with llama.cpp on CPU in ECS Fargate, behind a FastAPI
@@ -6,6 +6,9 @@ gateway that handles everything a hosted assistant API needs around the model:
 authentication, admission control, token-based rate limiting, safety
 filtering, conversation storage, usage metering, and observability.
 The whole stack is defined in AWS CDK (Python) and deploys with one command.
+The gateway also serves a chat web UI at `/`, and a CloudFront distribution
+gives it an HTTPS address, so the deployment is a working assistant anyone can
+open in a browser.
 
 ## Architecture
 
@@ -13,6 +16,8 @@ The whole stack is defined in AWS CDK (Python) and deploys with one command.
                  +-----------------------------------------------------------+
                  |  VPC (2 AZ, 1 NAT, S3 + DynamoDB gateway endpoints)       |
                  |                                                           |
+  browser --HTTPS--> CloudFront (no caching) --HTTP--+
+                                                    v
   client ------->|  public ALB :80                                           |
   (token or      |      |                                                    |
    user_id)      |      v                                                    |
@@ -29,7 +34,7 @@ The whole stack is defined in AWS CDK (Python) and deploys with one command.
                  |  internal ALB :8080 (least outstanding requests)          |
                  |      |                                                    |
                  |      v                                                    |
-                 |  Inference task (Fargate, 4 vCPU, 8 GiB)                  |
+                 |  Inference task (Fargate, 8 vCPU, 16 GiB)                 |
                  |   - ModelFetcher init container: S3 -> /models            |
                  |   - llama-server: --parallel N decode slots, --metrics    |
                  +-----------------------------------------------------------+
@@ -67,12 +72,18 @@ POST /v1/chat
 Authorization: Bearer <access token>          (optional by default)
 
 {"messages":[{"role":"user","content":"hi"}], "max_tokens":200,
- "stream":false, "user_id":"alice", "conversation_id":"c-123"}
+ "stream":false, "user_id":"alice", "conversation_id":"c-123",
+ "instructions":"Answer briefly.", "temperature":0.7}
 
 -> 200 {"text":"...", "input_tokens":61, "output_tokens":42, "ttft_ms":310.5,
         "total_ms":3120.0, "tokens_per_second":14.9, "turn_id":3,
         "max_tokens_capped":false, "request_id":"9f2c...", "blocked":false}
 ```
+
+`instructions` (optional, up to 1,000 characters) are user preferences. They are
+appended to the system prompt below the operator's rules, pass through the same
+input safety filter as user messages, and count as input tokens. `temperature`
+is optional (0 to 1.5, default 0.7).
 
 With `"stream": true` the gateway returns server-sent events:
 `{"type":"delta","text":...}` repeated, then `{"type":"done",...}` or `{"type":"error",...}`.
@@ -88,9 +99,51 @@ With `"stream": true` the gateway returns server-sent events:
 
 Response headers: `X-Request-ID`, `Server-Timing` (ttft, total), `Cache-Control: no-store`.
 
-Other endpoints: `GET /v1/conversations/{id}`, `GET /health`, and operational
+Other endpoints: `GET /` (the web UI), `GET /v1/conversations/{id}`, `GET /health`, and operational
 endpoints `/debug/config`, `/debug/metrics`, `/debug/slots` (slot state with
 prompts redacted).
+
+## Web UI
+
+`services/gateway/static/index.html` is a single self-contained page that the
+gateway serves at `GET /`. It calls `/v1/chat` on the same origin, so no CORS
+configuration is needed, and it reads `/debug/config` for a live capacity meter.
+Open it at the `WebUrl` output (HTTPS through CloudFront) or at the load
+balancer address (plain HTTP).
+
+- Streaming replies with Markdown, tables, highlighted code and math (KaTeX,
+  loaded from a CDN only when a reply contains formulas); stop, regenerate,
+  edit, version history for edited or regenerated turns, and a Continue button
+  when a reply reaches the 256-token cap.
+- Chats stored in the browser, with search, pin, rename, export to Markdown,
+  and JSON export and import. While a chat is linear it also uses the gateway's
+  conversation store (`conversation_id`); after an edit or regeneration it sends
+  its own history, trimmed to fit one slot's 2,048-token context.
+- The serving layer made visible: time to first token and tokens per second on
+  every reply (from the gateway's `done` event), a meter of in-flight requests
+  against the admission limit, a countdown and automatic retry on `429`, and a
+  specific message for each safety block, token-budget limit, and upstream error.
+- Projects that group chats under shared instructions, an artifacts library of
+  every code block and page the model wrote (HTML and SVG run in a sandboxed
+  preview), and temporary chats that are saved neither in the browser nor in
+  the conversation store.
+- Response styles (concise, explanatory, formal, friendly), response length
+  presets that map to `max_tokens`, personal instructions, and a memory of short
+  facts. All of it travels in the `instructions` field, inside the server's
+  1,000-character limit.
+- Voice mode (speech in, speech out) and read aloud, a usage page with tokens
+  used against the per-user budget, notifications for replies that finish in a
+  background tab, export to Markdown, print or save as PDF, and JSON backup.
+- Text file attachments, voice dictation, temperature, light and dark themes,
+  keyboard shortcuts, and a demo mode that simulates replies when the stack is
+  not deployed.
+
+The microphone, voice mode and notifications need the HTTPS address: browsers
+allow them only in a secure context.
+
+Each browser sends a random anonymous `user_id`, so in `optional` auth mode every
+visitor has their own token budget and conversations. An access token can be
+pasted in Settings, or passed once in the link as `#token=...`.
 
 ## Capacity model
 
@@ -104,18 +157,25 @@ One request holds one decode slot for its whole generation, and busy slots
 share the same vCPUs, so adding slots raises total throughput but slows each
 request. `scripts/measure_throughput.py` measures both effects.
 
-Measured on one 4 vCPU Fargate task, 4 slots, 200 output tokens:
+The task size comes from a sizing sweep across 2, 4, 8 and 16 vCPUs and 2 to 8
+slots ([docs/inference-sizing-sweep.md](docs/inference-sizing-sweep.md)),
+200 output tokens per request:
 
-| Metric | Value |
-|---|---|
-| Single request | 13.1 tokens/s, 15.6 s, TTFT 124 ms |
-| 4 concurrent | 8.3 tokens/s each, 24.5 s, TTFT 295 ms |
-| Aggregate throughput | 32.7 tokens/s (63% scaling efficiency) |
-| Sustainable rate | 0.16 requests/s |
+| Config | Single request | Aggregate | Sustainable rate | Tokens per $ (saturated) |
+|---|---|---|---|---|
+| 4 vCPU, 4 slots | 13-16 tok/s | 33-34 tok/s | ~0.17 req/s | ~0.63 M |
+| **8 vCPU, 8 slots (default)** | **24-28 tok/s** | **96-111 tok/s** | **~0.5 req/s** | **~0.9-1.0 M** |
+| 16 vCPU, 8 slots | 37 tok/s | 47-55 tok/s | ~0.26 req/s | ~0.24 M |
 
-Without admission control, a load of 0.5 requests/s for 60 s (about 3 times
-capacity) produced 11 successful responses and 19 ALB 504s after a full
-60-second wait, while the server still computed every queued request.
+More vCPUs make a single request faster all the way to 16, but slots are what
+raise total throughput, and 16 vCPUs collapsed under concurrency (18% scaling
+efficiency, reproduced on three tasks). 8 vCPU with 8 slots gives the most
+tokens per dollar.
+
+Without admission control, the 4 vCPU configuration under 0.5 requests/s for
+60 s (about 3 times its capacity) produced 11 successful responses and 19 ALB
+504s after a full 60-second wait, while the server still computed every queued
+request.
 Admission control turns that overflow into immediate 429s.
 
 ## Design decisions
@@ -139,6 +199,17 @@ Admission control turns that overflow into immediate 429s.
   idempotent on `event_id` because delivery is at least once.
 - **Server-side conversation history.** The client cannot rewrite what the
   assistant said, which removes a known prompt-injection channel.
+- **HTTPS at the edge, not on the ALB.** CloudFront's default certificate gives
+  the web UI an HTTPS address without owning a domain. Caching is disabled
+  because every answer is personal and streams must not be buffered. The hop
+  from CloudFront to the ALB is plain HTTP; a production setup would add a
+  certificate on the ALB as well. With `-c web_domain`, the stack issues a
+  DNS-validated certificate and points the name at CloudFront; the domain and
+  its hosted zone live outside the stack, so they survive `cdk destroy`.
+- **Guidance against guessing.** The system prompt tells the model to say when
+  it is not sure, never to invent facts, numbers or links, and that it has no
+  internet access. The gateway adds today's date, which a small model otherwise
+  invents. This lowers hallucinations; no prompt removes them from a 2B model.
 - **Autoscaling is opt-in.** A new inference task needs 2 to 4 minutes (image
   pull, model download, load), so scaling cannot absorb short bursts; admission
   control handles those.
@@ -157,6 +228,7 @@ cdk/
 services/
   gateway/                    FastAPI gateway
     main.py                   routes, streaming, metrics, safety filter
+    web_ui.py, static/        the chat web UI, served at GET /
     admission.py              in-flight admission control
     rate_limiter.py           token buckets (in-memory and DynamoDB)
     repository.py             conversation repository and outbox
@@ -172,6 +244,7 @@ scripts/
   seed.py                     upload the model to S3
   measure_throughput.py       single-slot vs full-load tokens/s
   gateway_checks.py           end-to-end checks against a deployed gateway
+  scenario_checks.py          40 PASS / WARN / FAIL scenarios a reviewer is likely to try
   get_token.py                fetch a Cognito token and call the API with it
   local_checks.py             checks against a local llama-server
   break_scenarios.py          failure scenarios (slot exhaustion, long prompts, ...)
@@ -182,11 +255,15 @@ docker-compose.yml            local gateway
 
 ## Running it
 
+[RUNBOOK.md](RUNBOOK.md) walks through everything step by step: prerequisites,
+uploading the model, deploying, the checks and load tests, the break scenarios
+and teardown. The short version:
+
 Tests (no AWS account needed):
 
 ```
 pip install -r tests/requirements.txt -r cdk/requirements.txt
-python tests/run_all.py          # 112 checks
+python tests/run_all.py          # 128 checks
 ```
 
 Local gateway against a native llama-server:
@@ -195,6 +272,8 @@ Local gateway against a native llama-server:
 llama-server --model models/<file>.gguf --port 8080 --parallel 4 --ctx-size 8192 --metrics --jinja
 docker compose up --build
 python scripts/gateway_checks.py
+python scripts/scenario_checks.py --skip-quality   # the stand-in model cannot pass quality checks
+# then open http://localhost:8000 for the web UI
 ```
 
 Deploy to AWS (Docker running, model uploaded with `scripts/seed.py`):
@@ -203,8 +282,15 @@ Deploy to AWS (Docker running, model uploaded with `scripts/seed.py`):
 cd cdk
 cdk deploy -c model_bucket=<bucket> -c model_key=models/<file>.gguf
 cdk deploy -c inference_slots=1          # any SPEC value can be overridden
+cdk deploy -c cloudfront=false           # skip the HTTPS front door
+cdk deploy -c web_domain=relay.example.com -c hosted_zone_id=<id> -c hosted_zone_name=example.com
+                                         # serve the web UI at your own address
 cdk destroy
 ```
+
+After a deploy, `python scripts/scenario_checks.py --url http://<PublicAlbDns>`
+runs the reviewer scenarios against the live system. FAIL marks a system fault;
+WARN marks a weak model answer, reported separately.
 
 ## Tech stack
 

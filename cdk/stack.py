@@ -58,6 +58,9 @@ from aws_cdk import (
     Duration,
     RemovalPolicy,
     Stack,
+    aws_certificatemanager as acm,
+    aws_cloudfront as cloudfront,
+    aws_cloudfront_origins as origins,
     aws_cloudwatch as cw,
     aws_cloudwatch_actions as cw_actions,
     aws_dynamodb as dynamodb,
@@ -68,6 +71,8 @@ from aws_cdk import (
     aws_lambda as _lambda,
     aws_lambda_event_sources as event_sources,
     aws_logs as logs,
+    aws_route53 as route53,
+    aws_route53_targets as r53_targets,
     aws_s3 as s3,
     aws_sns as sns,
     aws_sns_subscriptions as subs,
@@ -92,14 +97,15 @@ METRIC_NAMESPACE = "INFO7375/LLM"
 # SPEC defaults. Each one can be overridden with -c name=value.
 DEFAULTS = {
     # Inference tier sizing
-    "inference_cpu": "4096",          # SPEC: Fargate vCPU units (4096 = 4 vCPU)
-    "inference_memory": "8192",       # SPEC: MiB. Model + KV cache must fit.
+    "inference_cpu": "8192",          # SPEC: Fargate vCPU units (8192 = 8 vCPU). Sizing sweep:
+                                      #       best tokens per dollar (8 slots: ~96-111 tok/s)
+    "inference_memory": "16384",      # SPEC: MiB. Model + KV cache must fit.
     "inference_count": "1",           # SPEC: number of inference tasks (minimum)
     "inference_max_count": "1",       # SPEC: autoscaling ceiling. 1 = autoscaling off.
                                       #       Scenario E: -c inference_max_count=2
-    "inference_slots": "4",           # SPEC: llama-server --parallel (decode slots)
-    "inference_ctx": "8192",          # SPEC: total --ctx-size, SPLIT across slots
-    "inference_threads": "4",         # SPEC: --threads, usually = vCPU count
+    "inference_slots": "8",           # SPEC: llama-server --parallel (decode slots)
+    "inference_ctx": "16384",         # SPEC: total --ctx-size, SPLIT across slots (2048 each)
+    "inference_threads": "8",         # SPEC: --threads, usually = vCPU count
     "scale_target_slots_busy": "3",   # SPEC: add a task when avg busy slots > this
     # Gateway tier sizing and behavior
     "gateway_cpu": "512",             # SPEC
@@ -112,9 +118,9 @@ DEFAULTS = {
     "admission_queue_buffer": "2",    # SPEC: requests allowed to wait in llama-server
     "rate_limit_input_tokens_per_min": "12000",   # SPEC: ITPM per user (0 = off). Scenario B's
                                       #       long prompts (~3,000 tokens) hit this after 4.
-    "rate_limit_output_tokens_per_min": "4000",   # SPEC: OTPM per user (0 = off). Above the
-                                      #       ~2,000 tokens/min one task can generate, so the
-                                      #       TAs' single-user Artillery test meets admission
+    "rate_limit_output_tokens_per_min": "8000",   # SPEC: OTPM per user (0 = off). Above the
+                                      #       ~6,000 tokens/min one 8-slot task can generate, so
+                                      #       the TAs' single-user Artillery test meets admission
                                       #       control first, not this limit.
     "history_turns": "4",             # SPEC: stored turns replayed into the prompt
     "debug_slots_mode": "redacted",   # SPEC: full | redacted | off. Full output leaks other
@@ -123,6 +129,11 @@ DEFAULTS = {
     # Network / lifecycle
     "alb_idle_timeout_s": "60",       # SPEC: applies to BOTH ALBs
     "health_grace_s": "240",          # SPEC: seconds before ECS trusts health checks
+    "cloudfront": "true",             # SPEC: HTTPS front door for the web UI (Week 7). "false"
+                                      #       skips it if the account cannot create CloudFront yet.
+    "web_domain": "",                 # SPEC: optional own address for the web UI, e.g. relay.example.com.
+    "hosted_zone_id": "",             #       Needs the Route 53 hosted zone that owns it (its ID
+    "hosted_zone_name": "",           #       and name). The certificate is issued in us-east-1.
     # Fan-out
     "queue_age_alarm_s": "300",       # SPEC: alarm when oldest message is older than this
 }
@@ -599,6 +610,54 @@ class LlmServingStack(Stack):
         )
 
         # ------------------------------------------------------------------
+        # HTTPS front door (Week 7 CDN pattern). The public ALB serves plain
+        # HTTP: browsers warn on HTTP pages and refuse the microphone there.
+        # CloudFront gives the web UI an https:// address with its default
+        # certificate, so no domain is needed. Caching is OFF: every answer is
+        # personal, and server-sent events must pass through unbuffered.
+        # POST requests keep their Authorization header. Artillery and the
+        # scripts still call the ALB directly, so measurements are unchanged.
+        # ------------------------------------------------------------------
+        web_cdn = None
+        web_domain = ctx("web_domain").strip().lower().rstrip(".")
+        if ctx("cloudfront") == "true":
+            zone = cert = None
+            if web_domain:
+                # Own address: a DNS-validated certificate (Route 53 writes the
+                # validation record itself) and alias records to CloudFront.
+                if not (ctx("hosted_zone_id") and ctx("hosted_zone_name")):
+                    raise ValueError("web_domain needs -c hosted_zone_id=... and -c hosted_zone_name=...")
+                zone = route53.HostedZone.from_hosted_zone_attributes(
+                    self, "WebZone", hosted_zone_id=ctx("hosted_zone_id"), zone_name=ctx("hosted_zone_name"))
+                cert = acm.Certificate(self, "WebCert", domain_name=web_domain,
+                                       validation=acm.CertificateValidation.from_dns(zone))
+            web_cdn = cloudfront.Distribution(
+                self,
+                "WebCdn",
+                comment="HTTPS front door for the LLM gateway and its web UI",
+                domain_names=[web_domain] if web_domain else None,
+                certificate=cert,
+                price_class=cloudfront.PriceClass.PRICE_CLASS_100,
+                default_behavior=cloudfront.BehaviorOptions(
+                    origin=origins.LoadBalancerV2Origin(
+                        public_alb,
+                        protocol_policy=cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+                        read_timeout=Duration.seconds(60),     # the ALB idle timeout; replies stream in well under it
+                        keepalive_timeout=Duration.seconds(60),
+                    ),
+                    viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+                    allowed_methods=cloudfront.AllowedMethods.ALLOW_ALL,
+                    cache_policy=cloudfront.CachePolicy.CACHING_DISABLED,
+                    origin_request_policy=cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+                    compress=False,
+                ),
+            )
+            if web_domain:
+                alias = route53.RecordTarget.from_alias(r53_targets.CloudFrontTarget(web_cdn))
+                route53.ARecord(self, "WebAlias", zone=zone, record_name=web_domain + ".", target=alias)
+                route53.AaaaRecord(self, "WebAliasV6", zone=zone, record_name=web_domain + ".", target=alias)
+
+        # ------------------------------------------------------------------
         # Dashboard
         # ------------------------------------------------------------------
         def alb_metric(alb, name, stat, label):
@@ -729,6 +788,9 @@ class LlmServingStack(Stack):
         # Outputs
         # ------------------------------------------------------------------
         CfnOutput(self, "PublicAlbDns", value=public_alb.load_balancer_dns_name)
+        if web_cdn is not None:
+            CfnOutput(self, "WebUrl", value="https://" + (web_domain or web_cdn.distribution_domain_name),
+                      description="The chat web UI over HTTPS (CloudFront in front of the public ALB)")
         CfnOutput(self, "ClusterName", value=cluster.cluster_name)
         CfnOutput(self, "GatewayServiceName", value=gw_service.service_name)
         CfnOutput(self, "InferenceServiceName", value=inf_service.service_name)

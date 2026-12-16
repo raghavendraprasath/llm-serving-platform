@@ -62,12 +62,15 @@ def inference_env(t):
 print("DEFAULTS (what we deploy for the TA test)")
 t = template()
 env = gateway_env(t)
-check("admission limit = slots x tasks + buffer = 4 x 1 + 2 = 6", env.get("ADMISSION_MAX_INFLIGHT") == "6"
-      and t["Outputs"]["AdmissionMaxInflight"]["Value"] == "6")
-check("4 slots, 8192 context (2048 per slot), 4 threads", inference_env(t).get("LLAMA_PARALLEL") == "4"
-      and inference_env(t).get("LLAMA_CTX") == "8192" and inference_env(t).get("LLAMA_THREADS") == "4")
-check("output cap 256, ITPM 12000, OTPM 4000", env.get("MAX_TOKENS_CAP") == "256"
-      and env.get("RATE_LIMIT_INPUT_TOKENS_PER_MIN") == "12000" and env.get("RATE_LIMIT_OUTPUT_TOKENS_PER_MIN") == "4000")
+check("admission limit = slots x tasks + buffer = 8 x 1 + 2 = 10", env.get("ADMISSION_MAX_INFLIGHT") == "10"
+      and t["Outputs"]["AdmissionMaxInflight"]["Value"] == "10")
+check("8 vCPU / 16 GiB, 8 slots, 16384 context (2048 per slot), 8 threads (sizing sweep)",
+      inference_env(t).get("LLAMA_PARALLEL") == "8" and inference_env(t).get("LLAMA_CTX") == "16384"
+      and inference_env(t).get("LLAMA_THREADS") == "8" and any(
+          td["Properties"].get("Cpu") == "8192" and td["Properties"].get("Memory") == "16384"
+          for td in of_type(t, "AWS::ECS::TaskDefinition").values()))
+check("output cap 256, ITPM 12000, OTPM 8000", env.get("MAX_TOKENS_CAP") == "256"
+      and env.get("RATE_LIMIT_INPUT_TOKENS_PER_MIN") == "12000" and env.get("RATE_LIMIT_OUTPUT_TOKENS_PER_MIN") == "8000")
 check("auth optional (Artillery sends no token), /debug/slots redacted, safety input_output",
       env.get("AUTH_MODE") == "optional" and env.get("DEBUG_SLOTS_MODE") == "redacted" and env.get("SAFETY_MODE") == "input_output")
 check("the gateway knows every table it needs", all(k in env for k in ("RATE_LIMIT_TABLE", "CONVERSATIONS_TABLE", "OUTBOX_TABLE")))
@@ -162,6 +165,39 @@ t = template(rate_limit_input_tokens_per_min=0, auth_mode="required")
 check("-c rate_limit_input_tokens_per_min=0 turns the input bucket off (Scenario B without the limiter)",
       gateway_env(t).get("RATE_LIMIT_INPUT_TOKENS_PER_MIN") == "0")
 check("-c auth_mode=required reaches the gateway", gateway_env(t).get("AUTH_MODE") == "required")
+
+print("\nHTTPS FRONT DOOR (Week 7 CloudFront)")
+from aws_cdk import aws_cloudfront as _cf  # noqa: E402
+t = template()
+dists = list(of_type(t, "AWS::CloudFront::Distribution").values())
+cfg = dists[0]["Properties"]["DistributionConfig"] if dists else {}
+beh = cfg.get("DefaultCacheBehavior", {})
+origin = (cfg.get("Origins") or [{}])[0].get("CustomOriginConfig", {})
+check("one CloudFront distribution in front of the public ALB", len(dists) == 1 and "PublicAlb" in json.dumps(cfg.get("Origins")))
+check("viewers are redirected to HTTPS and every HTTP method passes through",
+      beh.get("ViewerProtocolPolicy") == "redirect-to-https" and len(beh.get("AllowedMethods", [])) == 7)
+check("caching is disabled, so personal answers and SSE streams are never cached or buffered",
+      beh.get("CachePolicyId") == _cf.CachePolicy.CACHING_DISABLED.cache_policy_id and beh.get("Compress") is False)
+check("the origin is the ALB over HTTP with a 60 s read timeout",
+      origin.get("OriginProtocolPolicy") == "http-only" and origin.get("OriginReadTimeout") == 60)
+check("output WebUrl gives the https address", "WebUrl" in t["Outputs"])
+check("no certificate or DNS records unless a domain is given",
+      not of_type(t, "AWS::CertificateManager::Certificate") and not of_type(t, "AWS::Route53::RecordSet"))
+t = template(web_domain="relay.example.com", hosted_zone_id="Z0123456789ABC", hosted_zone_name="example.com")
+cfg = list(of_type(t, "AWS::CloudFront::Distribution").values())[0]["Properties"]["DistributionConfig"]
+certs = list(of_type(t, "AWS::CertificateManager::Certificate").values())
+records = list(of_type(t, "AWS::Route53::RecordSet").values())
+check("-c web_domain: a DNS-validated certificate for that name, used by CloudFront (SNI)",
+      len(certs) == 1 and certs[0]["Properties"]["DomainName"] == "relay.example.com"
+      and certs[0]["Properties"]["ValidationMethod"] == "DNS" and cfg.get("Aliases") == ["relay.example.com"]
+      and cfg.get("ViewerCertificate", {}).get("SslSupportMethod") == "sni-only")
+check("-c web_domain: A and AAAA alias records in the given zone, and WebUrl uses the name",
+      sorted(r["Properties"]["Type"] for r in records) == ["A", "AAAA"]
+      and all(r["Properties"]["HostedZoneId"] == "Z0123456789ABC" for r in records)
+      and t["Outputs"]["WebUrl"]["Value"] == "https://relay.example.com")
+t = template(cloudfront="false")
+check("-c cloudfront=false removes it (fallback if the account cannot create CloudFront yet)",
+      not of_type(t, "AWS::CloudFront::Distribution") and "WebUrl" not in t["Outputs"])
 
 print("\n{} of {} checks passed".format(sum(RESULTS), len(RESULTS)))
 raise SystemExit(0 if all(RESULTS) else 1)

@@ -1,4 +1,4 @@
-Put GGUF model files here for local development (see LOCAL_SETUP.md).
+Put GGUF model files here for local development (see RUNBOOK.md, Local development).
 This folder is git-ignored.
 
 The deployed system does NOT read this folder. It reads the model from S3
