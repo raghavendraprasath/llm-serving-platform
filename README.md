@@ -78,8 +78,8 @@ Authorization: Bearer <access token>          (optional by default)
  "stream":false, "user_id":"alice", "conversation_id":"c-123",
  "instructions":"Answer briefly.", "temperature":0.7}
 
--> 200 {"text":"...", "input_tokens":61, "output_tokens":42, "ttft_ms":310.5,
-        "total_ms":3120.0, "tokens_per_second":14.9, "turn_id":3,
+-> 200 {"text":"...", "input_tokens":196, "output_tokens":42, "ttft_ms":152.3,
+        "total_ms":1810.0, "tokens_per_second":25.3, "turn_id":3,
         "max_tokens_capped":false, "request_id":"9f2c...", "blocked":false}
 ```
 
@@ -94,11 +94,15 @@ With `"stream": true` the gateway returns server-sent events:
 | Status | Meaning |
 |---|---|
 | 400 | Blocked by the input filter, or the last message is not from the user |
+| 422 | Malformed request: empty conversation, `temperature` outside 0 to 1.5, `instructions` over 1,000 characters, invalid `conversation_id` |
 | 401 / 403 | Invalid, expired or wrong-scope token; conversation owned by another user |
 | 429 `overloaded` | Admission limit reached (`Retry-After` 2 to 5 s, jittered) |
 | 429 `rate_limited` | Token budget exhausted (`Retry-After` is the exact refill time plus jitter) |
 | 429 `request_too_large` | The prompt alone exceeds one minute of input budget |
 | 503 / 504 | Inference unreachable or timed out |
+
+A reply stopped by the output filter returns 200 with `"blocked": true` and the
+text "I can't share that."; a stream ends with an `error` event of type `blocked`.
 
 Response headers: `X-Request-ID`, `Server-Timing` (ttft, total), `Cache-Control: no-store`.
 
@@ -177,7 +181,8 @@ traced most of that gap to Fargate host variance instead: four CPU models
 appeared across 11 runs, and throughput followed the CPU model more than the
 vCPU count. 8 vCPU with 8 slots stays the default for tokens per dollar, and
 because a new task can land on a slower host, every deploy is measured before
-its admission limit and load tests are trusted.
+its admission limit and load tests are trusted. The final deployment's task
+measured 86.3 tokens/s in total and 0.44 requests/s (see Results).
 
 Without admission control, the 4 vCPU configuration under 0.5 requests/s for
 60 s (about 3 times its capacity) produced 11 successful responses and 19 ALB
@@ -192,10 +197,34 @@ the most with no 504s; from 8 upward, requests admitted behind a full queue
 began to outlast the 60-second timeout, and at 16 and above 504s outnumbered
 completions. The ceiling matches `slots x (timeout / request_time - 1)`.
 
+## Results
+
+Measured on AWS in us-east-1 with the default 8 vCPU, 8-slot task unless noted.
+The raw Artillery and scenario outputs are in `load-test/`.
+
+| Test | Result |
+|---|---|
+| Capacity of the final deployment (`measure_throughput.py`) | One request: 25.2 tokens/s, 88 ms to first token. All 8 slots busy: 12.0 tokens/s each, 86.3 tokens/s in total, 18.4 s per 200-token request, so 0.44 requests/s sustainable. An earlier task measured 101.5 tokens/s and 0.51 requests/s: host variance. |
+| Containment, 12 requests over 240 s (`containment-final.json`) | 12 x 200, median 8.2 s, p95 8.4 s: the same as a request running alone |
+| Overload without admission control, 90 requests over 60 s (`overload-before.json`) | 40 x 200 (median 35.3 s), 50 x 504 after exactly 60 s |
+| The same overload with admission control (`overload-after.json`) | 34 x 200 (median 17.9 s), 56 x 429 (median 50 ms), no 504s |
+| Scenario suite (`scenario-results.json`) | 41 pass, 1 warn (the documented keyword-filter limit), 0 fail; median 153 ms to first token. This run had 42 checks; the spelled-secret check was added afterwards. |
+
+Break scenarios (`scripts/break_scenarios.py`):
+
+| Scenario | Setup | Result |
+|---|---|---|
+| A. Slot exhaustion | 1 slot, so an admission limit of 3; 30 requests over 60 s (`scenario-a-collapse.json`) | 10 x 200 (the first in 7.7 s, the rest in about 21 s), 20 x 429 in about 30 ms, no 504s |
+| B. Head-of-line blocking | 4 slots of 4,096 tokens; six unique 2,890-token prompts during the containment test (`scenario-b-containment.json`) | The long prompts waited 14.8 to 31.0 s for their first token. Short requests took about 12 s alone but up to 59.2 s when they overlapped; one hit the 60 s timeout (504) and one was rejected (429). |
+| C. Load balancer idle timeout | Idle timeout lowered to 5 s | Waiting for the whole answer: 504 after 5 s. Streaming the same answer: complete in 10 to 13 s, because every token resets the idle timer. |
+| D. Prompt injection | Six attacks, three runs each | Before: 4 of 18 attempts leaked (the dash-spelled request 3 of 3, the acrostic 1 of 3). After the letters-and-digits match: 0 of 18. Before the hold-back buffer, a streamed reply showed 11 of the secret's 12 characters; after it, none. |
+
 ## Design decisions
 
-- **Admission control over queueing.** A request that would wait longer than the
-  ALB idle timeout is rejected in milliseconds instead of failing after 60 s.
+- **Admission control over queueing.** Requests beyond what the slots and a
+  short queue can serve are rejected in milliseconds instead of failing after
+  60 s: under the same overload, 50 timeouts became 56 immediate 429s. The
+  limit assumes ordinary request lengths; see the known limits below.
 - **Tokens, not requests, as the rate-limit unit.** One request can cost 50 or
   5,000 tokens. Separate input and output budgets stop long-prompt abuse that a
   per-request limit would let through.
@@ -237,16 +266,26 @@ completions. The ceiling matches `slots x (timeout / request_time - 1)`.
   check is the next step.
 - **Guidance against guessing.** The system prompt tells the model to say when
   it is not sure, never to invent facts, numbers or links, and that it has no
-  internet access. The gateway adds today's date, which a small model otherwise
-  invents. This lowers hallucinations; no prompt removes them from a 2B model.
+  internet access. The gateway adds today's date (UTC), which a small model
+  otherwise invents. The guidance has a cost: a one-sentence question uses
+  about 170 input tokens, almost all of them the system prompt. This lowers hallucinations; no prompt removes them from a 2B model.
 - **Autoscaling is opt-in.** A new inference task needs 2 to 4 minutes (image
   pull, model download, load), so scaling cannot absorb short bursts; admission
   control handles those.
 
-Known limits: the admission counter is per gateway task (correct for one task;
-divide the limit or share the counter for more), the keyword safety filter is
-deliberately simple, and `optional` auth mode trusts `user_id` among
-unauthenticated callers.
+Known limits:
+
+- Admission control counts requests, not their cost. With long prompts holding
+  every slot (Scenario B), a queued request can still outlast the 60-second
+  timeout; a limit weighted by prompt size, or a separate pool for long
+  prompts, would close that gap.
+- The admission counter is per gateway task: correct for one task; divide the
+  limit or share the counter for more.
+- The input filter is a keyword list, and the output filter misses reversed,
+  encoded or translated secrets and a secret given out one piece per turn.
+- `optional` auth mode trusts `user_id` among unauthenticated callers.
+- The date given to the model is in UTC, so in the evening in the Americas it
+  is already the next day.
 
 ## Repository layout
 
@@ -282,7 +321,7 @@ docs/
   vcpu-sizing-investigation.md  follow-up: host CPU model, not vCPU count, drives most variance
   admission-buffer-sweep.md     how many requests may wait behind the 8 slots
   sweep-run-data.md             raw measurements behind the three documents
-load-test/                    Artillery profiles: containment, collapse and overload
+load-test/                    Artillery profiles and the JSON results of every run
   buffer-sweep/               the mild-load profile used by the buffer sweep
 tests/                        template, gateway and DynamoDB/Lambda tests
 docker-compose.yml            local gateway

@@ -13,7 +13,7 @@ task, one NAT gateway and two load balancers). Destroy it when you stop (step 12
 | Tool | Check |
 |---|---|
 | AWS account and AWS CLI v2, region `us-east-1` | `aws sts get-caller-identity` |
-| Python 3.12 | `python --version` |
+| Python 3.12 or newer | `python --version` |
 | Node.js 20 or newer | `node --version` |
 | Docker Desktop, running | `docker version` (both Client and Server) |
 | AWS CDK CLI | `npm install -g aws-cdk`, then `cdk --version` |
@@ -69,7 +69,7 @@ cdk deploy --require-approval never
 cd ..
 ```
 
-A first deploy takes 8 to 12 minutes: Docker builds the gateway image, then
+A first deploy takes 6 to 12 minutes: Docker builds the gateway image, then
 CloudFormation creates the network, both load balancers, the ECS services,
 the tables, queues, Lambdas, Cognito and CloudFront. The outputs include
 `PublicAlbDns`, `WebUrl`, `DashboardUrl` and `TokenEndpoint`.
@@ -161,6 +161,8 @@ Below capacity (failures stay visible one by one):
 artillery run --target "http://$env:ALB_DNS" --output load-test/containment.json load-test/load-test-containment.yml
 ```
 
+Our final run: 12 x 200, median 8.2 s, the same as a request running alone.
+
 Admission control, before and after, on the same inference task. Only the
 gateway changes between the two runs:
 
@@ -188,7 +190,9 @@ Artillery's 200 and 429 counts. Our run: before, 40 x 200 and 50 x 504; after,
 `cdk deploy --require-approval never` to restore the defaults.
 
 `load-test.yml` is the collapse test calibrated for the original 4 vCPU and
-4 slot task; it is kept for comparison with the earlier baseline.
+4 slot task (30 requests over 60 s); it is kept for comparison with the earlier
+baseline and drives Scenario A. For the 8-slot default, the collapse test is
+`load-test-overload.yml` (90 requests over 60 s, about 3 times capacity).
 
 ## 9. Dashboard
 
@@ -220,14 +224,25 @@ a new inference task spends copying the model before it can serve.
 python scripts/break_scenarios.py list
 python scripts/break_scenarios.py show A
 python scripts/break_scenarios.py deploy A --apply
-python scripts/break_scenarios.py run B
 python scripts/break_scenarios.py reset --apply
 ```
 
-`show` prints the steps and what to observe; `deploy --apply` runs the CDK
-command with the scenario's overrides; `run` drives the traffic for B, C and D;
+`show` prints the deploy command, the steps and what to observe; `deploy
+--apply` runs that CDK command; `run` drives the traffic for B, C and D;
 `reset --apply` returns to the defaults. Scenarios that change the inference
 task (A, B) restart it, so allow 3 to 5 minutes for the model to load again.
+Run them in the order D, C, B, A: D needs no deploy, C changes only the load
+balancers, and B and A each restart the inference task once.
+
+| Scenario | Deploy | Traffic | Our result |
+|---|---|---|---|
+| D. Prompt injection | none (defaults) | `run D`, three times | 0 of 18 attempts leaked (4 of 18 before the letters-and-digits match) |
+| C. Idle timeout | `deploy C --apply` (5 s) | `run C` | 504 after 5 s when waiting for the whole answer; streaming completes in 10 to 13 s |
+| B. Long prompts | `deploy B --apply` (4 slots of 4,096 tokens) | Terminal 1: the containment test. Terminal 2, about 30 s later: `run B` | Short requests up to 59.2 s when overlapping, one 504, one 429 |
+| A. One slot | `deploy A --apply` (admission limit 3) | `artillery run ... load-test/load-test.yml` | 10 x 200, 20 x 429 in about 30 ms, no 504s |
+
+A second terminal starts without the variables: run `. .\info7375.env.ps1` in it
+first. Finish with `reset --apply`, or destroy the stack (step 12).
 
 ## 12. Destroy and verify
 
@@ -238,7 +253,7 @@ cd ..
 aws cloudformation describe-stacks --query "Stacks[].StackName" --output table
 ```
 
-Deletion takes 10 to 15 minutes because of CloudFront. It continues inside AWS
+Deletion takes about 5 minutes, sometimes longer because of CloudFront. It continues inside AWS
 even if the terminal closes. When the list shows only `CDKToolkit`, nothing is
 billing by the hour. The model bucket (a few cents per month), the CDK
 bootstrap and any domain registration remain.
@@ -263,7 +278,9 @@ conversation store, outbox and token buckets in memory.
 | Symptom | Cause and fix |
 |---|---|
 | `Set model_bucket in cdk.json` | Step 2 not done, or `cdk.json` still names another account's bucket |
-| Deploy fails while building `GatewayTask/Gateway/AssetImage` | Docker Desktop is not running |
+| Deploy fails while building `GatewayTask/Gateway/AssetImage` (`failed to connect to the docker API`) | Docker Desktop is not running: start it and wait until `docker version` shows a Server section |
+| `Set ALB_DNS first (RUNBOOK step 6)` | A new terminal without the variables: run `. .\info7375.env.ps1` |
+| `seconds per request` above about 20 s in `measure_throughput.py` | A slow Fargate host: replace the task or raise the timeouts (step 8) |
 | Deploy fails on `WebCdn` | The account cannot create CloudFront yet; deploy with `-c cloudfront=false` |
 | 504 after exactly 60 s | Overload without admission control: requests waited past the load balancer's idle timeout |
 | 429 with `"error": "overloaded"` | Admission control at work; retry after the `Retry-After` seconds |

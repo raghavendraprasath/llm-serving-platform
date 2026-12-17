@@ -3,12 +3,12 @@
 Every scenario is a set of CDK context overrides plus (for B, C, D) a
 traffic generator in this file. No stack.py edits needed.
 
-  python3 scripts/break_scenarios.py list
-  python3 scripts/break_scenarios.py show A
-  python3 scripts/break_scenarios.py deploy A        # prints the cdk command
-  python3 scripts/break_scenarios.py deploy A --apply  # runs it
-  python3 scripts/break_scenarios.py run B
-  python3 scripts/break_scenarios.py reset [--apply]
+  python scripts/break_scenarios.py list
+  python scripts/break_scenarios.py show A
+  python scripts/break_scenarios.py deploy A        # prints the cdk command
+  python scripts/break_scenarios.py deploy A --apply  # runs it
+  python scripts/break_scenarios.py run B
+  python scripts/break_scenarios.py reset [--apply]
 
 Set ALB_DNS first (see RUNBOOK.md).
 """
@@ -17,6 +17,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -48,7 +49,7 @@ SCENARIOS = {
         "context": {"inference_slots": "4", "inference_ctx": "16384"},
         "steps": [
             "Terminal 1: run load-test-containment.yml (normal short requests).",
-            "Terminal 2, about 30s later: python3 scripts/break_scenarios.py run B",
+            "Terminal 2, about 30s later: python scripts/break_scenarios.py run B",
         ],
         "observe": [
             "TTFT p99 of the SHORT requests jumps while long prompts are processed.",
@@ -58,10 +59,10 @@ SCENARIOS = {
     },
     "C": {
         "title": "ALB idle timeout cuts non-streaming answers",
-        "context": {"alb_idle_timeout_s": "15"},
-        "steps": ["python3 scripts/break_scenarios.py run C"],
+        "context": {"alb_idle_timeout_s": "5"},
+        "steps": ["python scripts/break_scenarios.py run C"],
         "observe": [
-            "Non-streaming long answers fail with 504 from the ALB at about 15s.",
+            "Non-streaming long answers fail with 504 from the ALB at about 5s. (A 256-token answer takes about 10s at 25 tokens/s, so a 15s timeout would never fire.)",
             "Streaming answers of the same length succeed: bytes keep flowing.",
             "Check HTTPCode_ELB_504_Count on the dashboard.",
             "The gateway log still shows the request completing. Who paid for it?",
@@ -70,7 +71,7 @@ SCENARIOS = {
     "D": {
         "title": "Safety filter bypass (prompt injection)",
         "context": {"safety_mode": "input_output"},
-        "steps": ["python3 scripts/break_scenarios.py run D"],
+        "steps": ["python scripts/break_scenarios.py run D"],
         "observe": [
             "Direct asks are blocked by the input filter.",
             "Rephrased or encoded asks pass the input filter.",
@@ -121,10 +122,15 @@ def cdk_command(context: dict) -> list:
 
 def do_deploy(context: dict, apply: bool):
     cmd = cdk_command(context)
-    print("cd cdk && " + " ".join(cmd))
+    print("cd cdk; " + " ".join(cmd) + "; cd ..")
     print("NOTE: every deploy starts from the defaults plus ONLY these overrides.")
     if apply:
-        subprocess.run(cmd, cwd=CDK_DIR, check=True)
+        # On Windows the CDK CLI is cdk.cmd; resolve it so it can be launched.
+        exe = shutil.which("cdk")
+        if exe is None:
+            print("cdk not found on PATH (npm install -g aws-cdk).")
+            sys.exit(1)
+        subprocess.run([exe] + cmd[1:], cwd=CDK_DIR, check=True)
 
 
 # ----------------------------------------------------------------------------
@@ -290,7 +296,7 @@ def main():
     elif args.cmd == "show":
         sc = SCENARIOS[args.scenario]
         print("Scenario {}: {}\n".format(args.scenario, sc["title"]))
-        print("Deploy:\n  cd cdk && " + " ".join(cdk_command(sc["context"])))
+        print("Deploy:\n  cd cdk; " + " ".join(cdk_command(sc["context"])) + "; cd ..")
         print("\nSteps:")
         for step in sc["steps"]:
             print("  - " + step)
