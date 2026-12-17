@@ -97,8 +97,11 @@ METRIC_NAMESPACE = "INFO7375/LLM"
 # SPEC defaults. Each one can be overridden with -c name=value.
 DEFAULTS = {
     # Inference tier sizing
-    "inference_cpu": "8192",          # SPEC: Fargate vCPU units (8192 = 8 vCPU). Sizing sweep:
-                                      #       best tokens per dollar (8 slots: ~96-111 tok/s)
+    "inference_cpu": "8192",          # SPEC: Fargate vCPU units (8192 = 8 vCPU). Best tokens per
+                                      #       dollar in the sizing sweep, but throughput depends on
+                                      #       the host CPU Fargate picks: 8 slots gave 81-107 tok/s
+                                      #       on AMX hosts (Xeon 8488C/6975P-C), 28 on a Xeon 8259CL.
+                                      #       See docs/vcpu-sizing-investigation.md
     "inference_memory": "16384",      # SPEC: MiB. Model + KV cache must fit.
     "inference_count": "1",           # SPEC: number of inference tasks (minimum)
     "inference_max_count": "1",       # SPEC: autoscaling ceiling. 1 = autoscaling off.
@@ -106,6 +109,7 @@ DEFAULTS = {
     "inference_slots": "8",           # SPEC: llama-server --parallel (decode slots)
     "inference_ctx": "16384",         # SPEC: total --ctx-size, SPLIT across slots (2048 each)
     "inference_threads": "8",         # SPEC: --threads, usually = vCPU count
+    "inference_extra_args": "",       # extra llama-server flags (e.g. "--poll 0"); benchmarking only
     "scale_target_slots_busy": "3",   # SPEC: add a task when avg busy slots > this
     # Gateway tier sizing and behavior
     "gateway_cpu": "512",             # SPEC
@@ -258,6 +262,7 @@ class LlmServingStack(Stack):
                 "LLAMA_PARALLEL": ctx("inference_slots"),
                 "LLAMA_CTX": ctx("inference_ctx"),
                 "LLAMA_THREADS": ctx("inference_threads"),
+                "LLAMA_EXTRA_ARGS": ctx("inference_extra_args"),
                 "LLAMA_PORT": "8080",
             },
             port_mappings=[ecs.PortMapping(container_port=8080)],

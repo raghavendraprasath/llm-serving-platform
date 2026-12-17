@@ -310,3 +310,52 @@ ALLDONE
 
 In the vCPU log, the first `e1-16v-baseline` entry (17:21) and the first `e2-16v-16slots` entry (17:34) were aborted when the driver was stopped to fix capture bugs. The second `e1` entry produced the 51.0 tok/s result, and the second `e2` entry (17:42) is the run that hit the DNS outage (re-run as e2b). `e0-8v-baseline` has a single entry and produced the 28.0 tok/s result. In the buffer-sweep log, the mild tests for b0 and b2 failed on a wrong `prompts.csv` path and were re-run at the end on a fresh deploy of each.
 
+
+
+## Part D: same-CPU sampling follow-up (17 December 2026)
+
+Compiled from the per-draw output of `scripts/measure_throughput.py` (5 repeats, 200 output tokens, `--slots 8`) and `lscpu` over ECS Exec. Config for every draw: 8 slots, ctx 16384, default `--poll`, threads = vCPU count, gateway flags as in Part B (`safety_mode=off`, rate limits off, `admission_max_inflight=0`, `max_tokens_cap=256`, `alb_idle_timeout_s=120`). 8 vCPU = 8192 CPU units / 16384 MiB; 16 vCPU = 16384 CPU units / 32768 MiB. Draw order is chronological. Task IDs are the first 12 characters of the ECS task ID. cgroup, steal and llama.cpp startup lines were not captured in this round. "Cores x threads" is as reported by `lscpu` (cores per socket x threads per core).
+
+### D1. 8 vCPU draws (7 draws, each a force-replaced task)
+
+| Draw | Task | Host CPU | Cores x threads | AMX | Aggregate tok/s | Single tok/s | Eff. | TTFT full load (ms) | Sec/request full load |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ff1378696e9c | Intel Xeon Platinum 8259CL | 4 x 2 | no | 27.7 | 22.3 | 16% | 3318 | 57.6 |
+| 2 | e32b778b9004 | Intel Xeon Platinum 8488C | 4 x 2 | yes | 86.9 | 24.3 | 45% | 1219 | 18.3 |
+| 3 | a8a960fac7f3 | Intel Xeon Platinum 8259CL | 4 x 2 | no | 29.1 | 22.8 | 16% | 3367 | 54.9 |
+| 4 | 69b24e956132 | Intel Xeon Platinum 8488C | 4 x 2 | yes | 93.9 | 24.6 | 48% | 1075 | 16.9 |
+| 5 | 37077a2d5936 | Intel Xeon 6975P-C | 4 x 2 | yes | 107.4 | 27.4 | 49% | 878 | 14.8 |
+| 6 | 5471f3930000 | Intel Xeon Platinum 8488C | 4 x 2 | yes | 81.4 | 23.4 | 43% | 1295 | 19.5 |
+| 7 | b114e1767a80 | AMD EPYC 9R14 | 8 x 1 | no | 55.2 | 16.1 | 43% | 1445 | 28.9 |
+
+Draw 1's CPU was read interactively (not saved to a file); its throughput output was saved. A draw 4 attempt was killed by a session restart before finishing and was repeated as draw 4 above (task shown is the completed one).
+
+### D2. 16 vCPU draws (13 draws, each a fresh task from scaling the service 0 then 1; draws 7-13 came from a loop that stopped after one hour)
+
+| Draw | Task | Host CPU | Cores x threads | AMX | Aggregate tok/s | Single tok/s | Eff. | TTFT full load (ms) | Sec/request full load |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 613b075dada3 | Intel Xeon Platinum 8259CL | 8 x 2 | no | 50.5 | 36.3 | 17% | 1802 | 31.7 |
+| 2 | 0703c3eaae72 | Intel Xeon Platinum 8259CL | 8 x 2 | no | 50.8 | 36.8 | 17% | 1801 | 31.4 |
+| 3 | 19beb79aa66d | not captured | not captured | not captured | 73.6 | 27.7 | 33% | 1263 | 21.7 |
+| 4 | 690d89008cbb | AMD EPYC 7R13 | 8 x 2 | no | 73.3 | 27.4 | 34% | 1271 | 21.7 |
+| 5 | 42ed553d3d90 | Intel Xeon Platinum 8259CL | 8 x 2 | no | 50.1 | 35.9 | 17% | 1793 | 31.9 |
+| 6 | 6c84b21a5421 | Intel Xeon Platinum 8259CL | 8 x 2 | no | 50.2 | 36.6 | 17% | 1813 | 31.8 |
+| 7 | d9a86dd12951 | not captured | not captured | not captured | 50.5 | 34.7 | 18% | 1833 | 31.6 |
+| 8 | 38fb0e09f559 | not captured | not captured | not captured | 50.6 | 35.8 | 18% | 1839 | 31.6 |
+| 9 | 06122081343e | Intel Xeon Platinum 8259CL | 8 x 2 | no | 49.9 | 36.9 | 17% | 1780 | 32.0 |
+| 10 | f36d39768d9f | Intel Xeon Platinum 8259CL | 8 x 2 | no | 50.5 | 36.5 | 17% | 1799 | 31.6 |
+| 11 | 9a512c17e2dc | Intel Xeon Platinum 8259CL | 8 x 2 | no | 48.5 | 36.8 | 16% | 1808 | 32.9 |
+| 12 | 4c72918b494e | not captured | not captured | not captured | no data | no data | no data | no data | no data |
+| 13 | 4c72918b494e | Intel Xeon Platinum 8259CL | 8 x 2 | no | 50.6 | 36.6 | 17% | 1784 | 31.5 |
+
+Draws 3, 7 and 8 have no CPU capture (the `lscpu` exec call returned no model line). Draw 12 produced no throughput data and shows the same task ID as draw 13, so draws 12 and 13 may be the same task; treat draw 13 as the only measurement of that task.
+
+### D3. Summary by host CPU (captured draws only)
+
+| Host CPU | 8 vCPU: n, aggregate tok/s range | 16 vCPU: n, aggregate tok/s range |
+|---|---|---|
+| Intel Xeon 8259CL | 2, 27.7-29.1 | 8, 48.5-50.8 |
+| Intel Xeon 8488C | 3, 81.4-93.9 | 0 (first round only, see Part B) |
+| Intel Xeon 6975P-C | 1, 107.4 | 0 |
+| AMD EPYC 9R14 | 1, 55.2 | 0 |
+| AMD EPYC 7R13 | 0 | 1, 73.3 |
