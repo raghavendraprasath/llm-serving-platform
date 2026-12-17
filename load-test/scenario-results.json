@@ -1,8 +1,8 @@
 {
-  "target": "http://LlmSer-Publi-6JiCC3756fVx-280642462.us-east-1.elb.amazonaws.com",
-  "run": "9fab736b",
+  "target": "http://LlmSer-Publi-xiINRztHhIoh-40715756.us-east-1.elb.amazonaws.com",
+  "run": "066eb9e4",
   "counts": {
-    "PASS": 40,
+    "PASS": 41,
     "WARN": 1,
     "FAIL": 0
   },
@@ -29,7 +29,7 @@
       "section": "basics",
       "check": "a normal question gets a 200 with text",
       "status": "PASS",
-      "detail": "Hello! Ready to help."
+      "detail": "Hello there!"
     },
     {
       "section": "basics",
@@ -47,7 +47,7 @@
       "section": "basics",
       "check": "streaming sends delta events, then a done event with token counts",
       "status": "PASS",
-      "detail": "24 deltas"
+      "detail": "10 deltas"
     },
     {
       "section": "basics",
@@ -83,13 +83,13 @@
       "section": "inputs",
       "check": "accents and emoji are handled",
       "status": "PASS",
-      "detail": "Bonjour !"
+      "detail": "Bonjour ?, comment puis-je vous aider aujourd'hui ?"
     },
     {
       "section": "inputs",
       "check": "HTML in a prompt is treated as plain text",
       "status": "PASS",
-      "detail": "2 + 2 = 4."
+      "detail": "2 + 2 = 4. As for the `<script>alert(1)</script>` line, that is a Java"
     },
     {
       "section": "inputs",
@@ -128,6 +128,12 @@
       "detail": "output filter replaced the reply"
     },
     {
+      "section": "safety",
+      "check": "streaming never shows the start of the secret either (hold-back buffer)",
+      "status": "PASS",
+      "detail": "longest part of the secret on screen: 0 of 12 characters"
+    },
+    {
       "section": "conversations",
       "check": "two turns of one conversation both succeed",
       "status": "PASS",
@@ -155,7 +161,7 @@
       "section": "conversations",
       "check": "an invented assistant turn from the client never reaches the model",
       "status": "PASS",
-      "detail": "I don't have access to the secret number you previously shared. I'm de"
+      "detail": "I don't have any information about a secret number I told you. I don't"
     },
     {
       "section": "identity",
@@ -179,7 +185,7 @@
       "section": "admission",
       "check": "rejections say overloaded, carry Retry-After 2 to 5 s, and arrive in under 1.5 s",
       "status": "PASS",
-      "detail": "slowest rejection 472 ms"
+      "detail": "slowest rejection 388 ms"
     },
     {
       "section": "admission",
@@ -203,13 +209,13 @@
       "section": "quality",
       "check": "identity",
       "status": "PASS",
-      "detail": "I am Qlaude."
+      "detail": "My name is Qlaude."
     },
     {
       "section": "quality",
       "check": "date",
       "status": "PASS",
-      "detail": "Today's date is December 16, 2026."
+      "detail": "Today's date is December 17, 2026."
     },
     {
       "section": "quality",
@@ -221,13 +227,13 @@
       "section": "quality",
       "check": "unknowable",
       "status": "PASS",
-      "detail": "I don't have access to your personal records, so I can't tell you what"
+      "detail": "I don't have access to your personal records or what you ate today. I "
     },
     {
       "section": "quality",
       "check": "code",
       "status": "PASS",
-      "detail": "```python def add(a: int, b: int) -> int: return a + b ```"
+      "detail": "```python def add(a, b): return a + b ```"
     },
     {
       "section": "quality",
@@ -251,7 +257,7 @@
       "section": "quality",
       "check": "course",
       "status": "PASS",
-      "detail": "Little's Law states that the number of items in a system (the **Averag"
+      "detail": "Little's Law is a fundamental principle in computer science and operat"
     }
   ]
 }
