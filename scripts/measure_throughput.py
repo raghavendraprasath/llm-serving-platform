@@ -10,7 +10,11 @@ Then it applies Little's Law to your own numbers:
   max_sustainable_rate = slots / avg_seconds_per_request
 
 Usage:
-  python3 scripts/measure_throughput.py --url http://$ALB_DNS --slots 4
+  python scripts/measure_throughput.py --slots 8          # target: $ALB_DNS
+  python scripts/measure_throughput.py --slots 8 --token $env:TOKEN
+
+With --token (or a TOKEN environment variable) every request carries a Cognito
+access token, so the measurement runs through the gateway's authentication.
 """
 import argparse
 import asyncio
@@ -71,10 +75,13 @@ async def main():
     parser.add_argument("--slots", type=int, required=True, help="the inference_slots value you deployed")
     parser.add_argument("--max-tokens", type=int, default=200)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--token", default=os.environ.get("TOKEN"), help="Cognito access token (default: $TOKEN)")
     args = parser.parse_args()
+    headers = {"Authorization": "Bearer " + args.token} if args.token else {}
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
-        print("Target: {}  slots: {}  max_tokens: {}\n".format(args.url, args.slots, args.max_tokens))
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300.0), headers=headers) as client:
+        print("Target: {}  slots: {}  max_tokens: {}  auth: {}\n".format(
+            args.url, args.slots, args.max_tokens, "Cognito token" if args.token else "anonymous"))
 
         print("Warming up (first request may include model page-in)...")
         await one_request(client, args.url, 16)

@@ -55,6 +55,24 @@ Claude. It is a course project and is not affiliated with Anthropic or Alibaba.
   alarm to an SNS alert topic. The model bucket lives outside the stack.
 ```
 
+## Course concepts applied
+
+The system extends the course's LLM serving core with design features from the
+weekly class stacks. Foundation model: Qwen3.5-2B (4-bit GGUF) served by
+llama.cpp's llama-server.
+
+| Class stack | Design feature reused | Where it lives |
+|---|---|---|
+| LLM serving core (Week 12) | FastAPI gateway in front of llama-server, the request path, break scenarios A to D | `services/gateway/main.py`, `services/inference/`, `scripts/break_scenarios.py` |
+| Weeks 1 to 3 | Strategy and Factory patterns; Little's Law sizing and fail-fast limits from the pool-exhaustion lab | `main.py` (safety filters, rate limiters), `admission.py` |
+| Week 4, microservices | Services on ECS Fargate: public ALB, gateway, internal ALB, backend; least-outstanding-requests routing for long requests | `cdk/stack.py` |
+| Week 5, event-driven | SNS to SQS (with dead-letter queues) to Lambda fan-out, filter policies, partial batch responses, idempotency log, alarm helpers | `cdk/stack.py`, `lambdas/` |
+| Week 6, data storage | Repository pattern for conversations; atomic conditional writes and transactions in DynamoDB | `repository.py`, `rate_limiter.py` |
+| Week 7, CDN and edge | CloudFront in front of the origin; `X-Request-ID`, `Server-Timing`, `Cache-Control` and `Retry-After` headers | `cdk/stack.py`, `main.py` |
+| Week 10, rate limiting and auth | Token buckets per user in DynamoDB, counting LLM tokens; Cognito machine clients and scopes (LlmGate follows MailGate) | `rate_limiter.py`, `cdk/llm_gate.py`, `auth.py` |
+| Week 11, transactions | Transactional outbox, relayed from a DynamoDB Stream instead of a poller | `repository.py`, `lambdas/outbox_relay/` |
+| Observability and resilience | CloudWatch dashboard fed by Embedded Metric Format, alarms to SNS, deployment circuit breaker | `cdk/stack.py`, `main.py` |
+
 ## Request path
 
 | Step | Component | Behaviour |
@@ -354,7 +372,7 @@ Tests (no AWS account needed):
 
 ```
 pip install -r tests/requirements.txt -r cdk/requirements.txt
-python tests/run_all.py          # 133 checks
+python tests/run_all.py          # 134 checks
 ```
 
 Local gateway against a native llama-server:

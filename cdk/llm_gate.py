@@ -18,7 +18,7 @@ from constructs import Construct
 class LlmGate(Construct):
     SCOPE = "llm/chat"
 
-    def __init__(self, scope: Construct, construct_id: str):
+    def __init__(self, scope: Construct, construct_id: str, token_hours: int = 12):
         super().__init__(scope, construct_id)
 
         self.pool = cognito.UserPool(
@@ -45,7 +45,9 @@ class LlmGate(Construct):
                 flows=cognito.OAuthFlows(client_credentials=True),
                 scopes=[cognito.OAuthScope.resource_server(self.resource_server, chat)],
             ),
-            access_token_validity=cdk.Duration.minutes(60),
+            # Long enough for a token handed out in the morning to last through an
+            # afternoon load test; Cognito allows 5 minutes to 24 hours.
+            access_token_validity=cdk.Duration.hours(token_hours),
         )
 
     @property

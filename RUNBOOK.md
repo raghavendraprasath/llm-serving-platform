@@ -28,7 +28,7 @@ pip install -r tests/requirements.txt -r cdk/requirements.txt -r scripts/require
 python tests/run_all.py
 ```
 
-The tests need no AWS account and must report `133 of 133 checks passed`.
+The tests need no AWS account and must report `134 of 134 checks passed`.
 
 Working in a teammate's account instead of your own: ask the owner for an IAM
 user with access keys, run `aws configure` with them, and skip steps 2 and 3.
@@ -129,7 +129,14 @@ python scripts/get_token.py --chat "Explain a load balancer in one sentence."
   writes `scenario-results.json`. Expected: every system check passes, plus one
   WARN for the documented keyword-filter limit (Scenario D).
 - `get_token.py` runs the Cognito client-credentials flow and calls the API
-  with the token.
+  with the token. Without `--chat` it prints the token, which lasts 12 hours
+  (`access_token_hours`). For an external load test, give the tester the header
+  `Authorization: Bearer <token>`:
+
+  ```powershell
+  $env:TOKEN = python scripts/get_token.py
+  python scripts/measure_throughput.py --slots 8      # sends $env:TOKEN when set
+  ```
 
 ## 8. Capacity and load tests
 

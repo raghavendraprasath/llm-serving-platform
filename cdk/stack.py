@@ -130,6 +130,7 @@ DEFAULTS = {
     "debug_slots_mode": "redacted",   # SPEC: full | redacted | off. Full output leaks other
                                       #       users' prompts; redacted keeps is_processing/n_ctx.
     "auth_mode": "optional",          # SPEC: off | optional | required (Cognito access tokens)
+    "access_token_hours": "12",       # SPEC: Cognito access-token lifetime (1 to 24 hours)
     # Network / lifecycle
     "alb_idle_timeout_s": "60",       # SPEC: applies to BOTH ALBs
     "health_grace_s": "240",          # SPEC: seconds before ECS trusts health checks
@@ -357,7 +358,7 @@ class LlmServingStack(Stack):
         # ------------------------------------------------------------------
         # Identity: Cognito machine tokens (Week 10 MailGate pattern)
         # ------------------------------------------------------------------
-        gate = LlmGate(self, "LlmGate")
+        gate = LlmGate(self, "LlmGate", token_hours=ctx_int("access_token_hours"))
 
         # ------------------------------------------------------------------
         # Data (all on-demand, all DESTROY: lab data)

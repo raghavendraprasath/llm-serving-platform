@@ -403,6 +403,12 @@ kbd { font-family: var(--font); font-size: 12px; padding: 2px 6px; border-radius
 .rail { display: inline-flex; gap: 3px; align-items: center; }
 .rail i { width: 5px; height: 14px; border-radius: 3px; background: var(--line); transition: background .35s ease, height .35s ease; }
 .rail i.on { background: var(--accent); }
+/* The composer narrows when the preview panel is open, so its toolbar sizes
+   itself by the composer's own width, not the window's. */
+.composer { container-type: inline-size; }
+@container (max-width: 560px) { .cap-label { display: none; } }
+.composer-bar .capacity { min-width: 0; overflow: hidden; }
+@container (max-width: 300px) { .rail { display: none; } }
 .capacity.full { color: var(--warn); }
 .capacity.full .rail i.on { background: var(--warn); }
 .attach-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 8px; }
@@ -4019,12 +4025,17 @@ return He}()
     const doc = lang === "svg"
       ? '<!doctype html><html><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#fff">' + code + "</body></html>"
       : code;
-    el.previewFrame.srcdoc = doc;
+    // Keyboard focus inside the sandboxed frame never reaches this page, so the
+    // frame reports Escape itself and the panel closes from anywhere.
+    el.previewFrame.srcdoc = doc + '<script>document.addEventListener("keydown",function(e){if(e.key==="Escape")parent.postMessage("qlaude:close-preview","*");});<\/script>';
     el.preview.hidden = false;
     $("#previewClose").focus({ preventScroll: true });
   }
   function closePreview() { el.preview.hidden = true; el.previewFrame.srcdoc = ""; }
   $("#previewClose").addEventListener("click", closePreview);
+  window.addEventListener("message", (e) => {
+    if (e.source === el.previewFrame.contentWindow && e.data === "qlaude:close-preview") closePreview();
+  });
   el.previewCopy.addEventListener("click", () => { copyText(previewCode); flashCopied(el.previewCopy); });
 
   /* ==================== Global shortcuts ==================== */

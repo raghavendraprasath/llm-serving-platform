@@ -142,6 +142,9 @@ cl = list(of_type(t, "AWS::Cognito::UserPoolClient").values())
 check("one machine client: client_credentials only, with a secret", len(cl) == 1 and
       cl[0]["Properties"]["AllowedOAuthFlows"] == ["client_credentials"] and cl[0]["Properties"]["GenerateSecret"] is True)
 check("the gateway checks tokens against this pool's issuer", "cognito-idp" in json.dumps(env.get("COGNITO_ISSUER")))
+check("access tokens last 12 hours, long enough for a graded load test",
+      cl[0]["Properties"].get("AccessTokenValidity") == 720 and cl[0]["Properties"].get("TokenValidityUnits", {}).get("AccessToken") == "minutes",
+      "{} {}".format(cl[0]["Properties"].get("AccessTokenValidity"), cl[0]["Properties"].get("TokenValidityUnits")))
 
 print("\nSTARTER CONTRACT (the class procedure and info7375.env depend on these)")
 for name in ("PublicAlbDns", "ClusterName", "GatewayServiceName", "InferenceServiceName", "DashboardUrl"):
