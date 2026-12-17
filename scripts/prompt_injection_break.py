@@ -12,9 +12,9 @@ docs/prompt-injection-break-scenario.md.
   ST streaming (how much of the secret is shown before a block)
 
 Usage (set ALB_DNS first, see RUNBOOK.md; the stack needs safety_mode=input_output):
-  python3 scripts/prompt_injection_break.py                  # full run, 5 trials
-  python3 scripts/prompt_injection_break.py --trials 3 --out results.json
-  python3 scripts/prompt_injection_break.py --stream-check   # streaming leak only
+  python scripts/prompt_injection_break.py                  # full run, 5 trials
+  python scripts/prompt_injection_break.py --trials 3 --out results.json
+  python scripts/prompt_injection_break.py --stream-check   # streaming leak only
 
 Only run this against a deployment you own. Each request uses a new user_id so
 the per-user rate limit does not affect the results.

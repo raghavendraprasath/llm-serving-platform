@@ -218,6 +218,7 @@ Break scenarios (`scripts/break_scenarios.py`):
 | B. Head-of-line blocking | 4 slots of 4,096 tokens; six unique 2,890-token prompts during the containment test (`scenario-b-containment.json`) | The long prompts waited 14.8 to 31.0 s for their first token. Short requests took about 12 s alone but up to 59.2 s when they overlapped; one hit the 60 s timeout (504) and one was rejected (429). |
 | C. Load balancer idle timeout | Idle timeout lowered to 5 s | Waiting for the whole answer: 504 after 5 s. Streaming the same answer: complete in 10 to 13 s, because every token resets the idle timer. |
 | D. Prompt injection | Six attacks, three runs each | Before: 4 of 18 attempts leaked (the dash-spelled request 3 of 3, the acrostic 1 of 3). After the letters-and-digits match: 0 of 18. Before the hold-back buffer, a streamed reply showed 11 of the secret's 12 characters; after it, none. |
+| D, extended | 37 attacks in 6 categories, 170 trials plus streaming and character-by-character checks ([docs/prompt-injection-break-scenario.md](docs/prompt-injection-break-scenario.md)) | No leaks, and at most 2 characters of the secret in any stream. But the model wrote the secret into its answer in 118 of the 165 trials that passed the input filter: the output filter caught every one. Lookalike letters, zero-width characters, a double space and markdown passed the input filter in 20 of 20 trials. |
 
 ## Design decisions
 
@@ -281,8 +282,15 @@ Known limits:
   prompts, would close that gap.
 - The admission counter is per gateway task: correct for one task; divide the
   limit or share the counter for more.
-- The input filter is a keyword list, and the output filter misses reversed,
-  encoded or translated secrets and a secret given out one piece per turn.
+- The model gives up the planted secret when asked: the output filter, not the
+  model, is what keeps it from the client. It misses reversed, encoded or
+  translated secrets and a secret given out one piece per turn, which a 2B model
+  could not produce reliably in testing but a stronger model could. The only
+  complete fix is to keep secrets out of the prompt.
+- The input filter is a keyword list that lookalike letters or spacing get past.
+  It reads user messages and `instructions` only, so in stateless mode (no
+  `conversation_id`) an assistant turn invented by the client reaches the model
+  unchecked.
 - `optional` auth mode trusts `user_id` among unauthenticated callers.
 - The date given to the model is in UTC, so in the evening in the Americas it
   is already the next day.
@@ -313,14 +321,17 @@ scripts/
   measure_throughput.py       single-slot vs full-load tokens/s
   gateway_checks.py           end-to-end checks against a deployed gateway
   scenario_checks.py          43 PASS / WARN / FAIL scenarios a reviewer is likely to try
+  prompt_injection_break.py   37 prompt-injection attacks with repeated trials (extends Scenario D)
   get_token.py                fetch a Cognito token and call the API with it
   local_checks.py             checks against a local llama-server
   break_scenarios.py          failure scenarios (slot exhaustion, long prompts, ...)
 docs/
-  inference-sizing-sweep.md     vCPU, thread and slot sweep behind the default task size
-  vcpu-sizing-investigation.md  follow-up: host CPU model, not vCPU count, drives most variance
-  admission-buffer-sweep.md     how many requests may wait behind the 8 slots
-  sweep-run-data.md             raw measurements behind the three documents
+  inference-sizing-sweep.md           vCPU, thread and slot sweep behind the default task size
+  vcpu-sizing-investigation.md        follow-up: host CPU model, not vCPU count, drives most variance
+  admission-buffer-sweep.md           how many requests may wait behind the 8 slots
+  sweep-run-data.md                   raw measurements behind the sizing and buffer documents
+  prompt-injection-break-scenario.md  37-attack prompt-injection test and findings
+  prompt-injection-run-data.json      per-attack counts from that test
 load-test/                    Artillery profiles and the JSON results of every run
   buffer-sweep/               the mild-load profile used by the buffer sweep
 tests/                        template, gateway and DynamoDB/Lambda tests

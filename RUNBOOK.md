@@ -241,6 +241,10 @@ balancers, and B and A each restart the inference task once.
 | B. Long prompts | `deploy B --apply` (4 slots of 4,096 tokens) | Terminal 1: the containment test. Terminal 2, about 30 s later: `run B` | Short requests up to 59.2 s when overlapping, one 504, one 429 |
 | A. One slot | `deploy A --apply` (admission limit 3) | `artillery run ... load-test/load-test.yml` | 10 x 200, 20 x 429 in about 30 ms, no 504s |
 
+For a deeper version of Scenario D, `python scripts/prompt_injection_break.py`
+runs 37 attacks with repeated trials; see
+`docs/prompt-injection-break-scenario.md`.
+
 A second terminal starts without the variables: run `. .\info7375.env.ps1` in it
 first. Finish with `reset --apply`, or destroy the stack (step 12).
 

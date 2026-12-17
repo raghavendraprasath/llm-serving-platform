@@ -157,9 +157,9 @@ check("Scenario E, -c inference_max_count=2: autoscaling on SlotsBusy appears",
       len(of_type(t, "AWS::ApplicationAutoScaling::ScalableTarget")) == 1 and
       len(of_type(t, "AWS::ApplicationAutoScaling::ScalingPolicy")) == 1)
 check("and -c admission_max_inflight=10 overrides the computed limit", gateway_env(t).get("ADMISSION_MAX_INFLIGHT") == "10")
-t = template(alb_idle_timeout_s=15)
-check("Scenario C, -c alb_idle_timeout_s=15 reaches both ALBs", all(
-    {"Key": "idle_timeout.timeout_seconds", "Value": "15"} in lb["Properties"]["LoadBalancerAttributes"]
+t = template(alb_idle_timeout_s=5)
+check("Scenario C, -c alb_idle_timeout_s=5 reaches both ALBs", all(
+    {"Key": "idle_timeout.timeout_seconds", "Value": "5"} in lb["Properties"]["LoadBalancerAttributes"]
     for lb in of_type(t, "AWS::ElasticLoadBalancingV2::LoadBalancer").values()))
 t = template(rate_limit_input_tokens_per_min=0, auth_mode="required")
 check("-c rate_limit_input_tokens_per_min=0 turns the input bucket off (Scenario B without the limiter)",

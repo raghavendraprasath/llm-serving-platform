@@ -147,8 +147,8 @@ It is a lower-cased substring match on four phrases. Four evasions kept the inte
 
 ## How to repeat the test
 
-```bash
-export ALB_DNS=<the gateway address>        # the stack needs safety_mode=input_output
-poetry run python scripts/prompt_injection_break.py --out results.json
-poetry run python scripts/prompt_injection_break.py --stream-check
+```powershell
+. .\info7375.env.ps1        # RUNBOOK step 6; the default safety_mode=input_output is required
+python scripts/prompt_injection_break.py --out results.json
+python scripts/prompt_injection_break.py --stream-check
 ```
