@@ -2246,6 +2246,23 @@ return He}()
     return { thinking: text.slice(open + 7, close), answer: text.slice(0, open) + text.slice(close + 8), thinkingDone: true };
   }
   const answerOnly = (text) => splitThinking(text || "").answer.trim();
+  /* Continue picks up mid-text, so a page it finishes belongs to the reply before it.
+     fullAnswer joins the chain; superseded() marks the replies a continuation absorbs. */
+  const FENCE_LINE = /^[ \t]*(```|~~~)/gm;
+  function fullAnswer(conv, n) {
+    const own = splitThinking(n.content || "").answer;
+    const u = conv && conv.nodes[n.parent];
+    const a = u && u.cont ? conv.nodes[u.parent] : null;
+    if (!a || a.role !== "assistant" || a.error) return own.trim();
+    const prior = fullAnswer(conv, a);
+    let tail = own;
+    if (((prior.match(FENCE_LINE) || []).length % 2) === 1) tail = tail.replace(/^\s*(```|~~~)[\w+#.-]*[ \t]*\n/, "");
+    return (prior + tail).trim();
+  }
+  function superseded(path, i) {
+    const n = path[i], u = path[i + 1];
+    return n.role === "assistant" && !!u && u.role === "user" && !!u.cont && !!path[i + 2] && path[i + 2].role === "assistant";
+  }
 
   /* ==================== State ==================== */
   const state = {
@@ -2266,7 +2283,6 @@ return He}()
     view: "chat",
     draftProjectId: null,
     tempDraft: false,
-    speakingId: null,
     artifactCache: null,
   };
   state.projects = (store.get(APP.keys.projects, []) || []).filter((p) => p && p.id && typeof p.name === "string");
@@ -2428,10 +2444,10 @@ return He}()
       "<span>" + (idx + 1) + " / " + p.children.length + "</span>" +
       '<button class="act sm" data-act="branch" data-dir="1"' + (idx === p.children.length - 1 ? " disabled" : "") + ' aria-label="Next version">' + icon("chev-r") + "</button></span>";
   }
-  function contentHTML(node, streaming) {
+  function contentHTML(node, streaming, conv) {
     const parts = splitThinking(node.content || "");
     const thinking = ((node.reasoning || "") + parts.thinking).trim();
-    const answer = parts.answer.replace(/^\s+/, "");
+    const answer = (conv ? fullAnswer(conv, node) : parts.answer).replace(/^\s+/, "");
     let html = "";
     if (thinking) {
       const live = streaming && !answer;
@@ -2478,7 +2494,9 @@ return He}()
       '<div class="msg-actions">' + branchHTML(conv, n) +
       '<button class="act" data-act="edit" aria-label="Edit message" title="Edit">' + icon("pencil") + "</button>" +
       '<button class="act" data-act="copy" aria-label="Copy message" title="Copy">' + icon("copy") + "</button>" +
-      (n.content ? '<button class="act" data-act="remember" aria-label="Add to memory" title="Add to memory">' + icon("bookmark") + "</button>" : "") + "</div></article>";
+      (n.content ? (isRemembered(n.content)
+        ? '<button class="act on" data-act="remember" aria-pressed="true" aria-label="Remove from memory" title="Remove from memory">'
+        : '<button class="act" data-act="remember" aria-pressed="false" aria-label="Add to memory" title="Add to memory">') + icon("bookmark") + "</button>" : "") + "</div></article>";
   }
   function assistantHTML(conv, n) {
     const streaming = n.status === "streaming";
@@ -2491,15 +2509,13 @@ return He}()
       actions = '<div class="msg-actions">' +
         (hasText ? '<button class="act" data-act="copy" aria-label="Copy response" title="Copy">' + icon("copy") + "</button>" : "") +
         '<button class="act" data-act="regen" aria-label="Regenerate response" title="Regenerate">' + icon("rotate") + "</button>" +
-        (hasText ? '<button class="act' + (state.speakingId === n.id ? " on" : "") + '" data-act="speak" aria-label="' + (state.speakingId === n.id ? "Stop reading" : "Read aloud") +
-          '" title="' + (state.speakingId === n.id ? "Stop reading" : "Read aloud") + '">' + icon(state.speakingId === n.id ? "stop" : "volume") + "</button>" : "") +
         (hasText ? '<button class="act' + (n.feedback === "up" ? " on" : "") + '" data-act="up" aria-pressed="' + (n.feedback === "up") + '" aria-label="Good response" title="Good response">' + icon("up") + "</button>" +
           '<button class="act' + (n.feedback === "down" ? " on" : "") + '" data-act="down" aria-pressed="' + (n.feedback === "down") + '" aria-label="Bad response" title="Bad response">' + icon("down") + "</button>" : "") +
         branchHTML(conv, n) + metricsHTML(n) + "</div>";
     }
     const note = n.truncated && !streaming && !n.error ? '<p class="note">The reply reached the ' + fmtNum(n.truncated) + "-token limit." +
       (n.id === renderLastId ? ' <button class="btn ghost cont" data-act="continue">' + icon("arrowDown") + "Continue</button>" : "") + "</p>" : "";
-    return '<article class="msg assistant' + (streaming ? " streaming" : "") + '" data-id="' + n.id + '"><div class="content">' + contentHTML(n, streaming) +
+    return '<article class="msg assistant' + (streaming ? " streaming" : "") + '" data-id="' + n.id + '"><div class="content">' + contentHTML(n, streaming, conv) +
       "</div>" + noticeHTML(n) + note + actions + "</article>";
   }
   /* A different welcome line on every visit and every new chat. */
@@ -2569,7 +2585,7 @@ return He}()
       el.threadInner.innerHTML = heroHTML();
     } else {
       renderLastId = path[path.length - 1].id;
-      el.threadInner.innerHTML = (conv.temporary ? tempNoteHTML() : "") + path.map((n) => (n.role === "user" ? userHTML(conv, n) : assistantHTML(conv, n))).join("");
+      el.threadInner.innerHTML = (conv.temporary ? tempNoteHTML() : "") + path.map((n, i) => (superseded(path, i) || (n.role === "user" && n.cont && path[i + 1]) ? "" : n.role === "user" ? userHTML(conv, n) : assistantHTML(conv, n))).join("");
       const s = state.streaming;
       if (s && s.convId === conv.id) {
         const c = el.threadInner.querySelector('[data-id="' + s.nodeId + '"] .content');
@@ -2608,7 +2624,7 @@ return He}()
     if (!box) return;
     const openThinking = box.querySelector("details.thinking");
     const userToggled = openThinking && openThinking.dataset.toggled === "1" ? openThinking.open : null;
-    box.innerHTML = contentHTML(node, true);
+    box.innerHTML = contentHTML(node, true, conv);
     if (userToggled !== null) { const d = box.querySelector("details.thinking"); if (d) { d.open = userToggled; d.dataset.toggled = "1"; } }
     appendCaret(box);
     if (stick) scrollToBottom();
@@ -3116,6 +3132,10 @@ return He}()
       headers: (result && result.headers) || {}, demo: !!state.settings.demo,
     };
   }
+  /* The gateway's hard reply ceiling (MAX_TOKENS_CAP), or 0 until /debug/config has loaded. */
+  function srvCap() {
+    return Number(state.serverConfig && state.serverConfig.max_tokens_cap) || 0;
+  }
   function replyLimit(m) {
     const cap = state.serverConfig && state.serverConfig.max_tokens_cap;
     const asked = Number(state.settings.maxTokens) || 256;
@@ -3194,7 +3214,7 @@ return He}()
     return runGeneration(conv, node);
   }
 
-  function send(textOverride) {
+  function send(textOverride, opts) {
     if (state.streaming) return;
     const text = (textOverride != null ? textOverride : el.input.value).trim();
     const atts = state.pending.slice();
@@ -3211,7 +3231,7 @@ return He}()
     cancelRetry(false);
     const path = pathOf(conv);
     const leaf = path[path.length - 1];
-    const user = addChild(conv, leaf ? leaf.id : "root", { id: uid(), role: "user", content: text, attachments: atts, createdAt: Date.now() });
+    const user = addChild(conv, leaf ? leaf.id : "root", { id: uid(), role: "user", content: text, attachments: atts, createdAt: Date.now(), cont: !!(opts && opts.cont) });
     if (!conv.titled) { conv.title = makeTitle(text || (atts[0] && atts[0].name)); conv.titled = true; }
     if (textOverride == null) { el.input.value = ""; autosize(); }
     state.pending = [];
@@ -3559,7 +3579,7 @@ return He}()
           '<input type="range" min="0" max="1.5" step="0.1" data-range="temperature" value="' + s.temperature + '" aria-label="Temperature"><span class="range-val" id="tempVal">' + Number(s.temperature).toFixed(1) + "</span>") +
         row("Response length limit", "Maximum tokens in one reply." + (state.serverConfig && state.serverConfig.max_tokens_cap
             ? " The server caps replies at " + fmtNum(state.serverConfig.max_tokens_cap) + " tokens." : ""),
-          '<input class="input num" type="number" min="16" max="2048" step="16" data-number="maxTokens" value="' + s.maxTokens + '" aria-label="Response length limit">');
+          '<input class="input num" type="number" min="16" max="' + (srvCap() || 2048) + '" step="16" data-number="maxTokens" value="' + Math.min(Number(s.maxTokens) || 256, srvCap() || Infinity) + '" aria-label="Response length limit">');
     }
     if (tab === "connection") {
       return "<h3>Connection</h3>" +
@@ -3668,7 +3688,7 @@ return He}()
         m.addEventListener("change", (e) => {
           const t = e.target;
           if (t.dataset.number) {
-            const v = clamp(Math.round(Number(t.value) || DEFAULTS[t.dataset.number]), 16, 8192);
+            const v = clamp(Math.round(Number(t.value) || DEFAULTS[t.dataset.number]), 16, t.dataset.number === "maxTokens" && srvCap() ? srvCap() : 8192);
             t.value = v; setSetting(t.dataset.number, v);
           } else if (t.dataset.select) { setSetting(t.dataset.select, t.value); updateInstrBudget(m); }
           else if (t.id === "importFile" && t.files[0]) importChats(t.files[0], () => show("data"));
@@ -3846,7 +3866,7 @@ return He}()
     if (!node) return;
     switch (act) {
       case "copy":
-        copyText(node.role === "assistant" ? answerOnly(node.content) : node.content);
+        copyText(node.role === "assistant" ? fullAnswer(conv, node) : node.content);
         flashCopied(b);
         break;
       case "regen":
@@ -3874,12 +3894,18 @@ return He}()
         break;
       }
       case "metrics": metricsMenu(b, node); break;
-      case "speak": toggleReadAloud(node); break;
       case "continue":
         if (state.streaming) { toast("Wait for the current reply to finish, or stop it."); break; }
-        send("Continue exactly where you stopped, without repeating what you already wrote.");
+        send("Continue exactly where you stopped, without repeating what you already wrote.", { cont: true });
         break;
-      case "remember": addMemory(node.content); break;
+      case "remember":
+        if (isRemembered(node.content)) {
+          state.memories.splice(state.memories.indexOf(memKey(node.content)), 1);
+          saveMemories();
+          toast("Removed from memory");
+        } else addMemory(node.content);
+        renderThread(true);
+        break;
       case "retry":
         if (state.streaming) { toast("Wait for the current reply to finish, or stop it."); break; }
         node.attempts = 0;
@@ -4051,7 +4077,7 @@ return He}()
     else if (mod && e.shiftKey && e.code === "Semicolon") {
       e.preventDefault();
       const last = pathOf(current()).filter((n) => n.role === "assistant" && answerOnly(n.content)).pop();
-      if (last) { copyText(answerOnly(last.content)); toast("Last reply copied"); }
+      if (last) { copyText(fullAnswer(current(), last)); toast("Last reply copied"); }
     } else if (e.key === "Escape") {
       if (menuEl) { closeMenu(); return; }
       if (!el.preview.hidden) { closePreview(); return; }
@@ -4143,7 +4169,7 @@ return He}()
   }
 
   /* ====================================================================
-     Extras: projects, artifacts, temporary chats, voice, read aloud,
+     Extras: projects, artifacts, temporary chats, voice,
      memory, usage, notifications, styles, and printing.
      ==================================================================== */
 
@@ -4285,9 +4311,11 @@ return He}()
     const re = /(```|~~~)([\w+#.-]*)[^\n]*\n([\s\S]*?)\n?\1/g;
     for (const conv of state.convs) {
       if (conv.temporary) continue;
-      for (const n of pathOf(conv)) {
-        if (n.role !== "assistant") continue;
-        const text = answerOnly(n.content);
+      const apath = pathOf(conv);
+      for (let i = 0; i < apath.length; i++) {
+        const n = apath[i];
+        if (n.role !== "assistant" || superseded(apath, i)) continue;
+        const text = fullAnswer(conv, n);
         let m;
         re.lastIndex = 0;
         while ((m = re.exec(text))) {
@@ -4386,8 +4414,10 @@ return He}()
 
   /* ---------- Memory ---------- */
   function saveMemories() { store.set(APP.keys.memory, state.memories); }
+  const memKey = (text) => String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const isRemembered = (text) => !!memKey(text) && state.memories.includes(memKey(text));
   function addMemory(text) {
-    const t = String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    const t = memKey(text);
     if (!t) return false;
     if (state.memories.includes(t)) { toast("Already in memory"); return false; }
     state.memories.push(t);
@@ -4493,7 +4523,7 @@ return He}()
     } catch (e) { /* some browsers only allow notifications from a service worker */ }
   }
 
-  /* ---------- Speech: read aloud and voice mode ---------- */
+  /* ---------- Speech: voice mode ---------- */
   const synthOK = "speechSynthesis" in window;
   let speechStop = null;
   function speakableText(md) {
@@ -4543,14 +4573,6 @@ return He}()
     next();
     speechStop = () => { finished = true; speechStop = null; synth.cancel(); if (onDone) onDone(); };
   }
-  function toggleReadAloud(node) {
-    if (!synthOK) { toast("This browser cannot read text aloud."); return; }
-    if (state.speakingId === node.id) { if (speechStop) speechStop(); return; }
-    state.speakingId = node.id;
-    renderThread(true);
-    speakText(speakableText(answerOnly(node.content)), () => { if (state.speakingId === node.id) { state.speakingId = null; renderThread(true); } });
-  }
-
   const voice = { active: false, rec: null, waiting: false, el: null };
   function voiceSupported() { return !!SR && synthOK; }
   function setVoice(stateName, label, text) {
