@@ -137,8 +137,8 @@ python scripts/measure_throughput.py --url "http://$env:ALB_DNS" --slots 8
 ```
 
 Read `seconds per request (med)` in phase 2. Fargate places each new task on a
-randomly chosen host, and hosts differ by up to 2x
-(`docs/vcpu-sizing-investigation.md`). A request admitted behind a full queue
+randomly chosen host, and hosts differ by up to about 4x (8 vCPU measured
+28 to 107 tokens/s; `docs/vcpu-sizing-investigation.md`). A request admitted behind a full queue
 can take about twice that time, so if it is above about 20 s, either replace the
 task and measure again after about 5 minutes:
 

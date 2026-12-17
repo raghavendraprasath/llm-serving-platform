@@ -8,10 +8,12 @@ How should the inference task be sized (vCPU, `--threads`, `--parallel` slots) t
 
 ## Result
 
-**Winner: 8 vCPU / 16 GiB, 8 threads, 8 slots, 16384 ctx.**
+**Winner in this sweep: 8 vCPU / 16 GiB, 8 threads, 8 slots, 16384 ctx.**
 It reached **96-111 tokens/s aggregate** (two separate tasks) and a sustainable **~0.5 requests/s** at 200 output tokens per request. These are now the defaults in `cdk/stack.py`.
 
 A 16 vCPU task was fastest for a single request (37 tok/s) but delivered about half the aggregate throughput of 8 vCPU under load, at twice the price.
+
+**Caveat (17 December): these two results depend on which host CPU Fargate gave each task, which this sweep did not record.** A follow-up with the CPU captured per task (`docs/vcpu-sizing-investigation.md`) found 8 vCPU / 8 slots gives 81-107 tok/s on AMX-capable hosts (Xeon 8488C, 6975P-C) but only 28 on a Xeon 8259CL and 55 on an AMD EPYC 9R14. On the same 8259CL, 16 vCPU was about 1.8x *faster* than 8 vCPU (about 50 against 28 tok/s). So "8 vCPU is the best size" holds for tokens per dollar only on a fast host, and "16 vCPU gives half the throughput" came from the hosts those tasks happened to get. See finding 5.
 
 ## Method
 
@@ -58,7 +60,7 @@ Scaling efficiency = aggregate / (slots x single-request tok/s). Max rate = slot
 ## Findings
 
 1. **More vCPUs make a single request faster, all the way to 16.** Median single-request speed: 2 vCPU 7 tok/s, 4 vCPU 13-16, 8 vCPU 24-28, 16 vCPU 30-37. TTFT at idle is 70-90 ms from 4 vCPUs up.
-2. **Slots are a throughput knob, not a latency knob.** On 4 vCPUs, going from 2 to 4 slots roughly doubled aggregate throughput for the same price. On 8 vCPUs, going from 4 to 8 slots raised it about 50% (64-72 to 96-111). The cost is that each concurrent request is slower (about 12-15 tok/s at 8 slots against 16-18 at 4 slots). Idle-slot speed does not change.
+2. **Slots are a throughput knob, not a latency knob.** On 4 vCPUs, going from 2 to 4 slots roughly doubled aggregate throughput for the same price. On 8 vCPUs, going from 4 to 8 slots raised it about 50% (64-72 to 96-111; these tasks' host CPUs were not recorded, see finding 5). The cost is that each concurrent request is slower (about 12-15 tok/s at 8 slots against 16-18 at 4 slots). Idle-slot speed does not change.
 3. **Doubling vCPUs from 4 to 8 at 4 slots nearly doubled aggregate throughput** (34 to 64-72).
 4. **Threads above 4 barely matter for a single request** (27.1 at 4 threads against 24.9-27.6 at 8 threads on the same 8 vCPUs). With 4 slots decoding together, 8 threads were 10-20% better in aggregate, which is close to noise. Setting threads equal to the vCPU count never hurt on 8 vCPUs.
 5. **16 vCPUs collapses under concurrency.** With 8 slots, aggregate throughput fell to 47-55 tok/s, scaling efficiency to 18-19%, and time to first token under load to 440-850 ms. This reproduced on three separate tasks. Halving the thread count to 8 did not fix it, so thread overhead is not the cause. **Update (17 December): this is a host-CPU effect, not a vCPU-count effect.** Fargate assigns a different host CPU to every new task, and these 16 vCPU tasks most likely ran on older hosts than the 8 vCPU ones (the CPU was not recorded in this sweep). On the same Intel Xeon 8259CL, 16 vCPU gave about 50 tok/s and 8 vCPU about 28, so 16 vCPU was about 1.8x faster. The 96-111 tok/s for 8 vCPU reproduces only on AMX-capable hosts (81-94 on a Xeon 8488C, 107 on a Xeon 6975P-C); 8 vCPU gave 28-29 tok/s on the 8259CL and 55 on an AMD EPYC 9R14. 16 vCPU tasks rarely landed on AMX hosts. Not yet measured: 16 vCPU on an AMX host at the default `--poll`. Details and per-draw data: `docs/vcpu-sizing-investigation.md` and `docs/sweep-run-data.md` Part D.
@@ -74,8 +76,10 @@ Estimated Fargate list price (us-east-1, Linux/x86): $0.04048 per vCPU-hour + $0
 | 4 vCPU / 8 GiB | ~0.20 | 2 slots | 0.27-0.40 |
 | 4 vCPU / 8 GiB | ~0.20 | 4 slots | 0.63 |
 | 8 vCPU / 16 GiB | ~0.39 | 4 slots, 8 threads | 0.59-0.66 |
-| **8 vCPU / 16 GiB** | **~0.39** | **8 slots, 8 threads** | **0.87-1.02** |
-| 16 vCPU / 32 GiB | ~0.79 | 8 slots | 0.22-0.25 |
+| **8 vCPU / 16 GiB** | **~0.39** | **8 slots, 8 threads** | **0.87-1.02** in this sweep; 0.75-0.99 on AMX hosts and 0.26-0.27 on a Xeon 8259CL in the 17 December follow-up |
+| 16 vCPU / 32 GiB | ~0.79 | 8 slots | 0.22-0.25 in this sweep; 0.22-0.23 on a Xeon 8259CL and about 0.33 on an AMD EPYC 7R13 in the follow-up |
+
+The follow-up figures use the same price assumptions and are tokens per hour at saturation divided by the hourly price. On the same Xeon 8259CL, 8 vCPU (28 tok/s) and 16 vCPU (50 tok/s) cost about the same per token (0.26 against 0.23 M tokens per $), so the 8 vCPU advantage in this table comes from the faster hosts those tasks got, not from the size.
 
 The whole stack also carries a NAT gateway, two ALBs and the gateway task, roughly $0.20/hr on top of the inference task.
 

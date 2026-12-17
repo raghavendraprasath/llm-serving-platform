@@ -84,7 +84,7 @@ Scaling efficiency is a property of the CPU, not the vCPU count: on the 8259CL b
 - Per task I captured `lscpu`, the cgroup CPU files and `/proc/stat` over ECS Exec, before and after the load run, plus the llama.cpp startup log.
 - e2 first failed because the client machine lost DNS during the measurement. It was re-run as e2b.
 - `cdk/stack.py` gained one setting, `inference_extra_args` (default empty), passed to llama-server as `LLAMA_EXTRA_ARGS`. The first round's version of this change was uncommitted on the `storage-sweep-test` branch and was no longer in the file by the follow-up, so it was re-added on 17 December (still uncommitted).
-- The stack was destroyed after the first round. The follow-up reused a stack that was already deployed at the demo defaults, redeployed with the common measurement flags above, and ran the 16 vCPU configuration (16384 CPU units, 32768 MiB, 16 threads) after scaling the service to 0. The model bucket was left in place.
+- The stack was destroyed after the first round. The follow-up reused a stack that was already deployed at the demo defaults, redeployed with the common measurement flags above, and ran the 16 vCPU configuration (16384 CPU units, 32768 MiB, 16 threads) after scaling the service to 0. On 17 December the stack was then redeployed with no context overrides, which returned it to the `cdk/stack.py` defaults (8 vCPU, 8 slots, safety on, rate limits on, `admission_max_inflight=10`); the inference task definition now also carries an empty `LLAMA_EXTRA_ARGS`. The stack was not destroyed. The model bucket was left in place.
 - Draw counts in the follow-up: 8 vCPU 7 draws (6 captured to file, 1 read interactively); 16 vCPU 13 draws (9 captured to file, 3 without a CPU capture, 1 without data).
 
 ## Raw data

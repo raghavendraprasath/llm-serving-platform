@@ -171,18 +171,26 @@ slots ([docs/inference-sizing-sweep.md](docs/inference-sizing-sweep.md)),
 | Config | Single request | Aggregate | Sustainable rate | Tokens per $ (saturated) |
 |---|---|---|---|---|
 | 4 vCPU, 4 slots | 13-16 tok/s | 33-34 tok/s | ~0.17 req/s | ~0.63 M |
-| **8 vCPU, 8 slots (default)** | **24-28 tok/s** | **96-111 tok/s** | **~0.5 req/s** | **~0.9-1.0 M** |
-| 16 vCPU, 8 slots | 37 tok/s | 47-55 tok/s | ~0.26 req/s | ~0.24 M |
+| **8 vCPU, 8 slots (default)** | **16-28 tok/s** | **28-107 tok/s** (96-111 in the sizing sweep; 81-107 on AMX hosts) | **~0.14-0.56 req/s** | **~0.26-1.0 M** |
+| 16 vCPU, 8 slots | 27-37 tok/s | 48-76 tok/s (AMX host not measured at the default poll) | ~0.24-0.37 req/s | ~0.22-0.33 M |
+
+The 8 and 16 vCPU rows are ranges because Fargate gives every new task a
+different host CPU, and throughput follows the CPU. The high end of the 8 vCPU
+row needs an AMX-capable Intel host (Xeon 8488C or 6975P-C); on a Xeon 8259CL
+it is 28 tok/s.
 
 More vCPUs make a single request faster all the way to 16, but slots are what
 raise total throughput. 16 vCPUs looked worse under concurrency in the first
 sweep; a follow-up ([docs/vcpu-sizing-investigation.md](docs/vcpu-sizing-investigation.md))
-traced most of that gap to Fargate host variance instead: four CPU models
-appeared across 11 runs, and throughput followed the CPU model more than the
-vCPU count. 8 vCPU with 8 slots stays the default for tokens per dollar, and
-because a new task can land on a slower host, every deploy is measured before
-its admission limit and load tests are trusted. The final deployment's task
-measured 86.3 tokens/s in total and 0.44 requests/s (see Results).
+traced that gap to Fargate host variance instead: five CPU models appeared
+across the two rounds, and throughput followed the CPU model more than the
+vCPU count. On the same Xeon 8259CL, 16 vCPU was about 1.8 times faster than
+8 vCPU (about 50 against 28 tok/s); 16 vCPU tasks rarely landed on the faster
+AMX hosts that the 8 vCPU tasks often got. 8 vCPU with 8 slots stays the
+default for tokens per dollar on a fast host, and because a new task can land
+on a slower host, every deploy is measured before its admission limit and load
+tests are trusted. The final deployment's task measured 86.3 tokens/s in total
+and 0.44 requests/s (see Results).
 
 Without admission control, the 4 vCPU configuration under 0.5 requests/s for
 60 s (about 3 times its capacity) produced 11 successful responses and 19 ALB
