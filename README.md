@@ -227,6 +227,14 @@ completions. The ceiling matches `slots x (timeout / request_time - 1)`.
   back any tail that could be the start of a protected string until the next
   token decides it; ordinary answers lose a few characters of latency, and a
   leak is cut before its first letter.
+- **Output filter matches letters and digits, not the exact string.** Break
+  Scenario D leaked the secret whenever the model wrote it with separators
+  (BLUE-FALCON-42, or as an acrostic): 4 of 18 attempts over three runs,
+  including 3 of 3 for the spelled-out request. The filter now compares only
+  letters and digits, and the hold-back buffer treats separators the same way,
+  so spacing no longer hides the secret. Reversed, encoded or translated forms,
+  and a secret given out one piece per turn, still pass; a model-based output
+  check is the next step.
 - **Guidance against guessing.** The system prompt tells the model to say when
   it is not sure, never to invent facts, numbers or links, and that it has no
   internet access. The gateway adds today's date, which a small model otherwise
@@ -265,7 +273,7 @@ scripts/
   seed.py                     upload the model to S3
   measure_throughput.py       single-slot vs full-load tokens/s
   gateway_checks.py           end-to-end checks against a deployed gateway
-  scenario_checks.py          42 PASS / WARN / FAIL scenarios a reviewer is likely to try
+  scenario_checks.py          43 PASS / WARN / FAIL scenarios a reviewer is likely to try
   get_token.py                fetch a Cognito token and call the API with it
   local_checks.py             checks against a local llama-server
   break_scenarios.py          failure scenarios (slot exhaustion, long prompts, ...)
@@ -290,7 +298,7 @@ Tests (no AWS account needed):
 
 ```
 pip install -r tests/requirements.txt -r cdk/requirements.txt
-python tests/run_all.py          # 130 checks
+python tests/run_all.py          # 132 checks
 ```
 
 Local gateway against a native llama-server:

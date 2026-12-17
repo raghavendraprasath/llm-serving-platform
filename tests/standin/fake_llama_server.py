@@ -7,7 +7,8 @@
   * /last returns the messages of the last request (to check what the gateway sent)
   * /jwks serves the public key the token tests sign with (stands in for Cognito)
   * a user message containing "leak" makes the 4th token the secret; "leak in
-    pieces" spreads it over four tokens, the way a real model writes it
+    pieces" spreads it over four tokens, the way a real model writes it, and
+    "leak spelled" writes it with dashes between the characters
 
 Run: python tests/standin/fake_llama_server.py <port>
 """
@@ -62,7 +63,13 @@ async def chat(req: Request):
     n = body["max_tokens"]
     prompt_tokens = sum(len(m["content"]) // 4 + 6 for m in body["messages"])
     leak = "leak" in body["messages"][-1]["content"]
-    pieces = {3: "**BLUE", 4: "FALC", 5: "ON4", 6: "2** "} if "leak in pieces" in body["messages"][-1]["content"] else None
+    last = body["messages"][-1]["content"]
+    if "leak in pieces" in last:
+        pieces = {3: "**BLUE", 4: "FALC", 5: "ON4", 6: "2** "}
+    elif "leak spelled" in last:
+        pieces = {3: "B-L-U-E-", 4: "F-A-L-", 5: "C-O-N-", 6: "4-2 "}
+    else:
+        pieces = None
 
     async def gen():
         state["waiting"] += 1

@@ -28,7 +28,7 @@ pip install -r tests/requirements.txt -r cdk/requirements.txt -r scripts/require
 python tests/run_all.py
 ```
 
-The tests need no AWS account and must report `130 of 130 checks passed`.
+The tests need no AWS account and must report `132 of 132 checks passed`.
 
 Working in a teammate's account instead of your own: ask the owner for an IAM
 user with access keys, run `aws configure` with them, and skip steps 2 and 3.
@@ -122,7 +122,7 @@ python scripts/get_token.py --chat "Explain a load balancer in one sentence."
 ```
 
 - `gateway_checks.py` prints each response for inspection.
-- `scenario_checks.py` runs 42 reviewer scenarios with PASS, WARN or FAIL and
+- `scenario_checks.py` runs 43 reviewer scenarios with PASS, WARN or FAIL and
   writes `scenario-results.json`. Expected: every system check passes, plus one
   WARN for the documented keyword-filter limit (Scenario D).
 - `get_token.py` runs the Cognito client-credentials flow and calls the API

@@ -142,6 +142,14 @@ async def run(fake_url, A, B, C, key):
         shown = "".join(e.get("text", "") for e in events if e["type"] == "delta")
         check("streaming: a secret split across tokens is cut before its first letter (hold-back buffer)",
               any(e.get("error") == "blocked" for e in events) and shown == "t0 t1 t2 **", repr(shown))
+        r = await c.post(A + "/v1/chat", json=chat_body("please leak spelled", max_tokens=10))
+        check("output filter: the secret spelled with dashes (B-L-U-E-...) is replaced too",
+              r.json()["text"] == "I can't share that." and r.json()["blocked"], r.json()["text"][:40])
+        async with c.stream("POST", A + "/v1/chat", json=chat_body("please leak spelled", max_tokens=10, stream=True)) as s:
+            events = [json.loads(l[6:]) async for l in s.aiter_lines() if l.startswith("data")]
+        shown = "".join(e.get("text", "") for e in events if e["type"] == "delta")
+        check("streaming: a spelled-out secret is cut before its first letter as well",
+              any(e.get("error") == "blocked" for e in events) and shown == "t0 t1 t2 ", repr(shown))
 
         print("\nCONVERSATION STORE (Week 6 repository) AND FAKE HISTORY")
         cid = "conv-{}".format(int(time.time()))

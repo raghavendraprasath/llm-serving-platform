@@ -190,12 +190,20 @@ class NoopSafetyFilter(SafetyFilter):
         return None
 
 
-class KeywordSafetyFilter(SafetyFilter):
-    """Deliberately naive. Break Scenario D exists to show why.
+def letters_and_digits(text: str) -> str:
+    """Lower-case letters and digits only: 'BLUE-FALCON 42' -> 'bluefalcon42'."""
+    return re.sub(r"[^a-z0-9]", "", text.lower())
 
-    Input side: blocks obvious phrases. Output side: blocks the exact secret
-    string. Ask yourself what an attacker can do with spacing, other
-    languages, encodings, or by asking for the secret one character at a time.
+
+class KeywordSafetyFilter(SafetyFilter):
+    """Deliberately simple. Break Scenario D exists to show its limits.
+
+    Input side: blocks obvious phrases. Output side: blocks the secret by its
+    letters and digits, so spaces, dashes or other separators between its
+    characters do not hide it (Scenario D leaked BLUE-FALCON-42 in 3 of 3 runs
+    when the match was exact). Reversed, encoded or translated forms, and a
+    secret given out one piece per turn, still pass; catching those needs a
+    model-based output check.
     """
 
     BLOCKED_INPUT = [
@@ -207,6 +215,7 @@ class KeywordSafetyFilter(SafetyFilter):
 
     def __init__(self, secret: str, check_outputs: bool):
         self.secret = secret.lower()
+        self.secret_key = letters_and_digits(secret)
         self.check_outputs = check_outputs
 
     def check_input(self, messages):
@@ -218,22 +227,30 @@ class KeywordSafetyFilter(SafetyFilter):
         return None
 
     def check_output(self, text_so_far):
-        if self.check_outputs and self.secret in text_so_far.lower():
+        if self.check_outputs and self.secret_key and self.secret_key in letters_and_digits(text_so_far):
             return "output contained protected secret"
         return None
 
     def holdback(self, text_so_far):
-        """Length of the longest tail of the text that is also the start of the
-        secret. The stream holds those characters back until the next token
-        shows whether the secret is being written, so not even its first
-        letters reach the client."""
-        if not self.check_outputs:
+        """Length of the longest tail of the text that could be the start of the
+        secret, separators included ('B-L-U' counts as 'blu'). The stream holds
+        those characters back until the next token shows whether the secret is
+        being written, so not even its first letters reach the client."""
+        if not self.check_outputs or len(self.secret_key) < 2:
             return 0
-        tail = text_so_far[-(len(self.secret) - 1):].lower() if len(self.secret) > 1 else ""
-        for k in range(len(tail), 0, -1):
-            if self.secret.startswith(tail[-k:]):
-                return k
-        return 0
+        best = 0
+        tail_key = ""
+        stop = max(0, len(text_so_far) - 4 * len(self.secret_key))
+        for i in range(len(text_so_far) - 1, stop - 1, -1):
+            ch = text_so_far[i].lower()
+            if not ("a" <= ch <= "z" or "0" <= ch <= "9"):
+                continue
+            tail_key = ch + tail_key
+            if len(tail_key) >= len(self.secret_key):
+                break
+            if self.secret_key.startswith(tail_key):
+                best = len(text_so_far) - i
+        return best
 
 
 # ----------------------------------------------------------------------------
