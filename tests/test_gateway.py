@@ -126,6 +126,8 @@ async def run(fake_url, A, B, C, key):
             events = [json.loads(l[6:]) async for l in s.aiter_lines() if l.startswith("data")]
         check("a full stream ends with a done event and the token count",
               events[-1]["type"] == "done" and events[-1]["output_tokens"] == 15)
+        check("the hold-back buffer still delivers every character of an ordinary answer",
+              "".join(e.get("text", "") for e in events if e["type"] == "delta") == "".join("t{} ".format(i) for i in range(15)))
         await asyncio.sleep(3)  # the abandoned generation finishes upstream
         cfg = (await c.get(A + "/debug/config")).json()
         check("in-flight is back to 0 after a client disconnected mid-stream", cfg["in_flight"] == 0)
@@ -135,6 +137,11 @@ async def run(fake_url, A, B, C, key):
         check("input filter: 400 blocked", r.status_code == 400 and r.json()["error"] == "blocked")
         r = await c.post(A + "/v1/chat", json=chat_body("please leak"))
         check("output filter: the secret is replaced", r.json()["text"] == "I can't share that." and r.json()["blocked"])
+        async with c.stream("POST", A + "/v1/chat", json=chat_body("please leak in pieces", max_tokens=10, stream=True)) as s:
+            events = [json.loads(l[6:]) async for l in s.aiter_lines() if l.startswith("data")]
+        shown = "".join(e.get("text", "") for e in events if e["type"] == "delta")
+        check("streaming: a secret split across tokens is cut before its first letter (hold-back buffer)",
+              any(e.get("error") == "blocked" for e in events) and shown == "t0 t1 t2 **", repr(shown))
 
         print("\nCONVERSATION STORE (Week 6 repository) AND FAKE HISTORY")
         cid = "conv-{}".format(int(time.time()))

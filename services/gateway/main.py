@@ -177,6 +177,10 @@ class SafetyFilter:
     def check_output(self, text_so_far: str) -> Optional[str]:
         raise NotImplementedError
 
+    def holdback(self, text_so_far: str) -> int:
+        """Characters at the end of a stream to keep back for now (default none)."""
+        return 0
+
 
 class NoopSafetyFilter(SafetyFilter):
     def check_input(self, messages):
@@ -217,6 +221,19 @@ class KeywordSafetyFilter(SafetyFilter):
         if self.check_outputs and self.secret in text_so_far.lower():
             return "output contained protected secret"
         return None
+
+    def holdback(self, text_so_far):
+        """Length of the longest tail of the text that is also the start of the
+        secret. The stream holds those characters back until the next token
+        shows whether the secret is being written, so not even its first
+        letters reach the client."""
+        if not self.check_outputs:
+            return 0
+        tail = text_so_far[-(len(self.secret) - 1):].lower() if len(self.secret) > 1 else ""
+        for k in range(len(tail), 0, -1):
+            if self.secret.startswith(tail[-k:]):
+                return k
+        return 0
 
 
 # ----------------------------------------------------------------------------
@@ -759,23 +776,38 @@ def sse(obj: dict) -> str:
 
 
 async def stream_events(req: ChatRequest, stats: dict, ticket: Ticket):
+    """Streaming and output filtering pull in opposite directions: once text is
+    sent it cannot be taken back. A hold-back buffer reconciles them. While the
+    end of the text could still be the start of a protected string, those few
+    characters wait for the next token; everything before them streams at once.
+    An ordinary answer is delayed by at most a few characters, and a leak is cut
+    before its first letter reaches the client."""
     status = 200
     parts = []
+    text = ""
+    sent = 0
     blocked = False
     try:
         async for kind, value in generate(req, stats):
             if kind == "delta":
                 parts.append(value)
-                yield sse({"type": "delta", "text": value})
+                text += value
+                safe_end = len(text) - safety.holdback(text)
+                if safe_end > sent:
+                    yield sse({"type": "delta", "text": text[sent:safe_end]})
+                    sent = safe_end
             elif kind == "blocked":
-                # The tokens before this point were ALREADY sent to the client.
-                # Streaming and output filtering pull in opposite directions.
+                # Only text that could not be the secret was sent; the held-back
+                # tail is dropped here.
                 blocked = True
                 emit_metrics(SafetyBlocks=1)
                 log(event="safety_block", stage="output_stream", request_id=stats["request_id"],
                     user_id=stats["user_id"], reason=value)
                 yield sse({"type": "error", "error": "blocked", "reason": value})
                 return
+        if len(text) > sent:  # the answer ended: release whatever was held back
+            yield sse({"type": "delta", "text": text[sent:]})
+            sent = len(text)
     except UpstreamError as exc:
         status = exc.status
         yield sse({"type": "error", "error": "upstream", "status": exc.status, "detail": exc.message})

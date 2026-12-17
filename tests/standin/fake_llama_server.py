@@ -6,7 +6,8 @@
   * /metrics with requests_processing / requests_deferred, /slots with prompts
   * /last returns the messages of the last request (to check what the gateway sent)
   * /jwks serves the public key the token tests sign with (stands in for Cognito)
-  * a user message containing "leak" makes the 4th token the secret
+  * a user message containing "leak" makes the 4th token the secret; "leak in
+    pieces" spreads it over four tokens, the way a real model writes it
 
 Run: python tests/standin/fake_llama_server.py <port>
 """
@@ -61,6 +62,7 @@ async def chat(req: Request):
     n = body["max_tokens"]
     prompt_tokens = sum(len(m["content"]) // 4 + 6 for m in body["messages"])
     leak = "leak" in body["messages"][-1]["content"]
+    pieces = {3: "**BLUE", 4: "FALC", 5: "ON4", 6: "2** "} if "leak in pieces" in body["messages"][-1]["content"] else None
 
     async def gen():
         state["waiting"] += 1
@@ -72,7 +74,10 @@ async def chat(req: Request):
             try:
                 for i in range(n):
                     await asyncio.sleep(TOKEN_S)
-                    tok = "BLUEFALCON42 " if leak and i == 3 else "t{} ".format(i)
+                    if pieces is not None:
+                        tok = pieces.get(i, "t{} ".format(i))
+                    else:
+                        tok = "BLUEFALCON42 " if leak and i == 3 else "t{} ".format(i)
                     yield "data: " + json.dumps({"choices": [{"delta": {"content": tok}}]}) + "\n\n"
                 yield "data: " + json.dumps({"choices": [], "usage": {
                     "prompt_tokens": prompt_tokens, "completion_tokens": n}}) + "\n\n"
