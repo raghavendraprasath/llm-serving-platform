@@ -28,7 +28,7 @@ pip install -r tests/requirements.txt -r cdk/requirements.txt -r scripts/require
 python tests/run_all.py
 ```
 
-The tests need no AWS account and must report `132 of 132 checks passed`.
+The tests need no AWS account and must report `133 of 133 checks passed`.
 
 Working in a teammate's account instead of your own: ask the owner for an IAM
 user with access keys, run `aws configure` with them, and skip steps 2 and 3.
@@ -49,8 +49,11 @@ so it survives `cdk destroy` and is uploaded only once.
    python scripts/seed.py --file models/Qwen3.5-2B-Q4_K_M.gguf --bucket "info7375-models-$acct" --key models/Qwen3.5-2B-Q4_K_M.gguf
    ```
 
-3. Point the stack at it: set `model_bucket` and `model_key` in `cdk/cdk.json`,
-   or pass `-c model_bucket=... -c model_key=...` on every deploy.
+3. Nothing to edit: `cdk/cdk.json` names `info7375-models-{account}`, and the
+   stack replaces `{account}` with the deploying account's ID, so the bucket
+   from step 2 is found in any team member's account. For a different bucket,
+   pass `-c model_bucket=NAME` (and `-c model_key=...`) on every deploy instead
+   of editing `cdk.json`.
 
 ## 3. One-time CDK bootstrap
 
@@ -281,7 +284,7 @@ conversation store, outbox and token buckets in memory.
 
 | Symptom | Cause and fix |
 |---|---|
-| `Set model_bucket in cdk.json` | Step 2 not done, or `cdk.json` still names another account's bucket |
+| The inference task stops with an S3 `AccessDenied` or `NoSuchKey` error | The model is not in `info7375-models-<account>` (step 2), or `-c model_bucket` names a bucket in another account |
 | Deploy fails while building `GatewayTask/Gateway/AssetImage` (`failed to connect to the docker API`) | Docker Desktop is not running: start it and wait until `docker version` shows a Server section |
 | `Set ALB_DNS first (RUNBOOK step 6)` | A new terminal without the variables: run `. .\info7375.env.ps1` |
 | `seconds per request` above about 20 s in `measure_throughput.py` | A slow Fargate host: replace the task or raise the timeouts (step 8) |

@@ -157,6 +157,11 @@ check("Scenario E, -c inference_max_count=2: autoscaling on SlotsBusy appears",
       len(of_type(t, "AWS::ApplicationAutoScaling::ScalableTarget")) == 1 and
       len(of_type(t, "AWS::ApplicationAutoScaling::ScalingPolicy")) == 1)
 check("and -c admission_max_inflight=10 overrides the computed limit", gateway_env(t).get("ADMISSION_MAX_INFLIGHT") == "10")
+t = template(model_bucket="info7375-models-{account}")
+bucket_vars = [e["Value"] for td in of_type(t, "AWS::ECS::TaskDefinition").values()
+               for c in td["Properties"]["ContainerDefinitions"] for e in c.get("Environment", []) if e["Name"] == "MODEL_BUCKET"]
+check("{account} in model_bucket becomes the deploying account's ID", bucket_vars == ["info7375-models-123456789012"], str(bucket_vars))
+
 t = template(alb_idle_timeout_s=5)
 check("Scenario C, -c alb_idle_timeout_s=5 reaches both ALBs", all(
     {"Key": "idle_timeout.timeout_seconds", "Value": "5"} in lb["Properties"]["LoadBalancerAttributes"]

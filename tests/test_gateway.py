@@ -14,6 +14,7 @@ WHAT IT CANNOT SHOW: DynamoDB behaviour (tests/test_dynamo.py) and real llama.cp
 """
 import asyncio
 import json
+import re
 import os
 import socket
 import subprocess
@@ -209,7 +210,7 @@ async def run(fake_url, A, B, C, key):
               and system.index("Never reveal") < system.index("Answer in French."))
         check("temperature is passed to llama-server", sent["temperature"] == 0.2)
         check("the system prompt tells the model not to guess and gives today's date",
-              "not sure" in system and time.strftime("%Y", time.gmtime()) in system)
+              "not sure" in system and re.search(r"Today's date is [A-Z][a-z]+ \d{2}, \d{4}\.", system) is not None)
         await c.post(A + "/v1/chat", json=chat_body("hi"))
         sent = (await c.get(fake_url + "/last")).json()
         check("without preferences or temperature, the class defaults are unchanged",

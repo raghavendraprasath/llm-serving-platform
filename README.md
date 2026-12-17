@@ -275,8 +275,8 @@ Break scenarios (`scripts/break_scenarios.py`):
   check is the next step.
 - **Guidance against guessing.** The system prompt tells the model to say when
   it is not sure, never to invent facts, numbers or links, and that it has no
-  internet access. The gateway adds today's date (UTC), which a small model
-  otherwise invents. The guidance has a cost: a one-sentence question uses
+  internet access. The gateway adds today's date (US Eastern by default, set by
+  `APP_TIMEZONE`), which a small model otherwise invents. The guidance has a cost: a one-sentence question uses
   about 170 input tokens, almost all of them the system prompt. This lowers hallucinations; no prompt removes them from a 2B model.
 - **Autoscaling is opt-in.** A new inference task needs 2 to 4 minutes (image
   pull, model download, load), so scaling cannot absorb short bursts; admission
@@ -300,8 +300,6 @@ Known limits:
   `conversation_id`) an assistant turn invented by the client reaches the model
   unchecked.
 - `optional` auth mode trusts `user_id` among unauthenticated callers.
-- The date given to the model is in UTC, so in the evening in the Americas it
-  is already the next day.
 
 ## Repository layout
 
@@ -356,7 +354,7 @@ Tests (no AWS account needed):
 
 ```
 pip install -r tests/requirements.txt -r cdk/requirements.txt
-python tests/run_all.py          # 132 checks
+python tests/run_all.py          # 133 checks
 ```
 
 Local gateway against a native llama-server:
@@ -373,7 +371,7 @@ Deploy to AWS (Docker running, model uploaded with `scripts/seed.py`):
 
 ```
 cd cdk
-cdk deploy -c model_bucket=<bucket> -c model_key=models/<file>.gguf
+cdk deploy                               # bucket: info7375-models-<account> by default
 cdk deploy -c inference_slots=1          # any SPEC value can be overridden
 cdk deploy -c cloudfront=false           # skip the HTTPS front door
 cdk deploy -c web_domain=qlaude.example.com -c hosted_zone_id=<id> -c hosted_zone_name=example.com

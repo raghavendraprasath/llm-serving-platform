@@ -1,4 +1,4 @@
-"""Gateway service: the front door of the "Design Claude" system.
+"""Gateway service: the front door of Qlaude.
 
 Request path for POST /v1/chat (numbers match the Week 12 design list):
   1. Authenticator.identify  Cognito access token (Week 10) or body user_id
@@ -44,6 +44,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import List, Optional
 
 import httpx
@@ -77,6 +78,13 @@ from repository import (
 # ----------------------------------------------------------------------------
 INFERENCE_URL = os.environ.get("INFERENCE_URL", "http://localhost:8080")
 INFERENCE_READ_TIMEOUT_S = float(os.environ.get("INFERENCE_READ_TIMEOUT_S", "60"))
+# The date given to the model is in the operators' time zone, so it does not
+# jump to tomorrow in the evening. Falls back to UTC if the zone is unknown.
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL_TZ = ZoneInfo(os.environ.get("APP_TIMEZONE", "America/New_York"))
+except Exception:
+    LOCAL_TZ = timezone.utc
 SAFETY_MODE = os.environ.get("SAFETY_MODE", "off")  # off | input | input_output
 ENABLE_THINKING = os.environ.get("ENABLE_THINKING", "false").lower() == "true"
 METRIC_NAMESPACE = os.environ.get("METRIC_NAMESPACE", "INFO7375/LLM")
@@ -425,7 +433,7 @@ def system_prompt_for(req: ChatRequest) -> str:
     """The operator's prompt first, with today's date (a small model otherwise
     guesses it); the user's preferences after it, marked as lower priority.
     Preferences can change style, never the rules above."""
-    base = (SYSTEM_PROMPT + "\nToday's date is " + time.strftime("%B %d, %Y", time.gmtime())
+    base = (SYSTEM_PROMPT + "\nToday's date is " + datetime.now(LOCAL_TZ).strftime("%B %d, %Y")
             + ". Mention the date only when the user asks about dates or time.")
     prefs = (req.instructions or "").strip()
     if not prefs:

@@ -1,4 +1,4 @@
-"""INFO7375 capstone: LLM serving stack ("Design Claude"), built on the class core.
+"""INFO7375 capstone: LLM serving stack (Qlaude), built on the class core.
 
 Architecture:
   Internet -> public ALB :80 -> Gateway (FastAPI, Fargate)
@@ -49,7 +49,7 @@ Where each piece comes from in the course:
 
 Every value marked SPEC: is a design decision. Override any of them at deploy
 time without editing this file, for example:
-  cdk deploy -c inference_slots=1 -c alb_idle_timeout_s=15
+  cdk deploy -c inference_slots=1 -c alb_idle_timeout_s=5
 """
 import os
 
@@ -160,6 +160,10 @@ class LlmServingStack(Stack):
                 "Set model_bucket in cdk.json or pass -c model_bucket=NAME. "
                 "See RUNBOOK.md step 2."
             )
+        # "{account}" becomes the deploying account's ID, so one cdk.json works
+        # in every team member's account (RUNBOOK step 2 creates the bucket
+        # info7375-models-<account>).
+        model_bucket_name = model_bucket_name.replace("{account}", self.account)
 
         # Admission limit, from Little's Law: the server can hold `slots`
         # requests generating plus a small buffer waiting. Anything beyond
