@@ -2249,16 +2249,36 @@ return He}()
   /* Continue picks up mid-text, so a page it finishes belongs to the reply before it.
      fullAnswer joins the chain; superseded() marks the replies a continuation absorbs. */
   const FENCE_LINE = /^[ \t]*(```|~~~)/gm;
-  function fullAnswer(conv, n) {
+  /* A continuation often adds a greeting, reopens the fence, or repeats the last line. */
+  function joinContinuation(prior, tail) {
+    tail = tail.replace(/^(?:[ \t]*\n)+/, "");
+    const bare = /^\s*<(?:!doctype|html|svg)\b/i.exec(prior);
+    if (bare && !FENCE_LINE.test(prior)) prior = "```" + (/svg/i.test(bare[0]) ? "svg" : "html") + "\n" + prior.replace(/^\s+/, "");
+    FENCE_LINE.lastIndex = 0;
+    if (((prior.match(FENCE_LINE) || []).length % 2) === 1) {
+      for (let i = 0; i < 2; i++) tail = tail.replace(/^[ \t]*(?:sure|certainly|here|of course|okay|ok|alright|absolutely|continuing)\b[^\n<{};]*(?:\n|$)/i, "").replace(/^(?:[ \t]*\n)+/, "");
+      const m = tail.match(/^(?:[^\n]*\n){0,4}?[ \t]*(?:```|~~~)[\w+#.-]+[ \t]*\n/) || tail.match(/^[ \t]*(?:```|~~~)[ \t]*\n/);
+      if (m) tail = tail.slice(m[0].length);
+    }
+    const pl = prior.replace(/\s+$/, "").split("\n");
+    const tl = tail.split("\n");
+    for (let k = Math.min(6, pl.length, tl.length); k >= 1; k--) {
+      const a = pl.slice(pl.length - k).map((x) => x.trim()).join("\n");
+      const b = tl.slice(0, k).map((x) => x.trim()).join("\n");
+      if (a === b && a.length >= 8) return prior.replace(/\s+$/, "") + "\n" + tl.slice(k).join("\n");
+    }
+    const last = pl[pl.length - 1].trim();   /* cut mid-line, and the line came back whole */
+    if (last.length >= 8 && tl[0].trim().startsWith(last)) return pl.slice(0, -1).concat(tl).join("\n");
+    return prior + tail;
+  }
+  function rawAnswer(conv, n) {
     const own = splitThinking(n.content || "").answer;
     const u = conv && conv.nodes[n.parent];
     const a = u && u.cont ? conv.nodes[u.parent] : null;
-    if (!a || a.role !== "assistant" || a.error) return own.trim();
-    const prior = fullAnswer(conv, a);
-    let tail = own;
-    if (((prior.match(FENCE_LINE) || []).length % 2) === 1) tail = tail.replace(/^\s*(```|~~~)[\w+#.-]*[ \t]*\n/, "");
-    return (prior + tail).trim();
+    if (!a || a.role !== "assistant" || a.error) return own;
+    return joinContinuation(rawAnswer(conv, a), own);
   }
+  const fullAnswer = (conv, n) => rawAnswer(conv, n).trim();
   function superseded(path, i) {
     const n = path[i], u = path[i + 1];
     return n.role === "assistant" && !!u && u.role === "user" && !!u.cont && !!path[i + 2] && path[i + 2].role === "assistant";
@@ -3896,7 +3916,7 @@ return He}()
       case "metrics": metricsMenu(b, node); break;
       case "continue":
         if (state.streaming) { toast("Wait for the current reply to finish, or stop it."); break; }
-        send("Continue exactly where you stopped, without repeating what you already wrote.", { cont: true });
+        send("Continue from the exact last character. Output only the remaining text or code: no introduction, no new code fence, and do not repeat anything you already wrote.", { cont: true });
         break;
       case "remember":
         if (isRemembered(node.content)) {
@@ -4308,7 +4328,7 @@ return He}()
   /* ---------- Artifacts ---------- */
   function collectArtifacts() {
     const out = [];
-    const re = /(```|~~~)([\w+#.-]*)[^\n]*\n([\s\S]*?)\n?\1/g;
+    const re = /(```|~~~)([\w+#.-]*)[^\n]*\n([\s\S]*?)(?:\n?\1|$)/g;   /* a cut-off page has no closing fence */
     for (const conv of state.convs) {
       if (conv.temporary) continue;
       const apath = pathOf(conv);
