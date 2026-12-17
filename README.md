@@ -171,15 +171,26 @@ slots ([docs/inference-sizing-sweep.md](docs/inference-sizing-sweep.md)),
 | 16 vCPU, 8 slots | 37 tok/s | 47-55 tok/s | ~0.26 req/s | ~0.24 M |
 
 More vCPUs make a single request faster all the way to 16, but slots are what
-raise total throughput, and 16 vCPUs collapsed under concurrency (18% scaling
-efficiency, reproduced on three tasks). 8 vCPU with 8 slots gives the most
-tokens per dollar.
+raise total throughput. 16 vCPUs looked worse under concurrency in the first
+sweep; a follow-up ([docs/vcpu-sizing-investigation.md](docs/vcpu-sizing-investigation.md))
+traced most of that gap to Fargate host variance instead: four CPU models
+appeared across 11 runs, and throughput followed the CPU model more than the
+vCPU count. 8 vCPU with 8 slots stays the default for tokens per dollar, and
+because a new task can land on a slower host, every deploy is measured before
+its admission limit and load tests are trusted.
 
 Without admission control, the 4 vCPU configuration under 0.5 requests/s for
 60 s (about 3 times its capacity) produced 11 successful responses and 19 ALB
 504s after a full 60-second wait, while the server still computed every queued
 request.
 Admission control turns that overflow into immediate 429s.
+
+The queue buffer of 2 behind the 8 slots comes from a sweep of buffers 0 to 24
+([docs/admission-buffer-sweep.md](docs/admission-buffer-sweep.md)). A buffer of
+0 left slots idle between requests and completed the fewest; 2 and 4 completed
+the most with no 504s; from 8 upward, requests admitted behind a full queue
+began to outlast the 60-second timeout, and at 16 and above 504s outnumbered
+completions. The ceiling matches `slots x (timeout / request_time - 1)`.
 
 ## Design decisions
 
@@ -209,6 +220,13 @@ Admission control turns that overflow into immediate 429s.
   certificate on the ALB as well. With `-c web_domain`, the stack issues a
   DNS-validated certificate and points the name at CloudFront; the domain and
   its hosted zone live outside the stack, so they survive `cdk destroy`.
+- **Hold-back buffer for streamed answers.** Streaming sends text before the
+  answer is complete, so an output filter that only matches the whole secret
+  lets everything before the last character through. In testing, 11 of 12
+  characters reached the screen before the filter fired. The gateway now holds
+  back any tail that could be the start of a protected string until the next
+  token decides it; ordinary answers lose a few characters of latency, and a
+  leak is cut before its first letter.
 - **Guidance against guessing.** The system prompt tells the model to say when
   it is not sure, never to invent facts, numbers or links, and that it has no
   internet access. The gateway adds today's date, which a small model otherwise
@@ -247,11 +265,17 @@ scripts/
   seed.py                     upload the model to S3
   measure_throughput.py       single-slot vs full-load tokens/s
   gateway_checks.py           end-to-end checks against a deployed gateway
-  scenario_checks.py          40 PASS / WARN / FAIL scenarios a reviewer is likely to try
+  scenario_checks.py          42 PASS / WARN / FAIL scenarios a reviewer is likely to try
   get_token.py                fetch a Cognito token and call the API with it
   local_checks.py             checks against a local llama-server
   break_scenarios.py          failure scenarios (slot exhaustion, long prompts, ...)
-load-test/                    Artillery profiles: containment and overload
+docs/
+  inference-sizing-sweep.md     vCPU, thread and slot sweep behind the default task size
+  vcpu-sizing-investigation.md  follow-up: host CPU model, not vCPU count, drives most variance
+  admission-buffer-sweep.md     how many requests may wait behind the 8 slots
+  sweep-run-data.md             raw measurements behind the three documents
+load-test/                    Artillery profiles: containment, collapse and overload
+  buffer-sweep/               the mild-load profile used by the buffer sweep
 tests/                        template, gateway and DynamoDB/Lambda tests
 docker-compose.yml            local gateway
 ```
@@ -266,7 +290,7 @@ Tests (no AWS account needed):
 
 ```
 pip install -r tests/requirements.txt -r cdk/requirements.txt
-python tests/run_all.py          # 128 checks
+python tests/run_all.py          # 130 checks
 ```
 
 Local gateway against a native llama-server:

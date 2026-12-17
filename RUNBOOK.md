@@ -28,7 +28,7 @@ pip install -r tests/requirements.txt -r cdk/requirements.txt -r scripts/require
 python tests/run_all.py
 ```
 
-The tests need no AWS account and must report `128 of 128 checks passed`.
+The tests need no AWS account and must report `130 of 130 checks passed`.
 
 Working in a teammate's account instead of your own: ask the owner for an IAM
 user with access keys, run `aws configure` with them, and skip steps 2 and 3.
@@ -122,7 +122,7 @@ python scripts/get_token.py --chat "Explain a load balancer in one sentence."
 ```
 
 - `gateway_checks.py` prints each response for inspection.
-- `scenario_checks.py` runs 41 reviewer scenarios with PASS, WARN or FAIL and
+- `scenario_checks.py` runs 42 reviewer scenarios with PASS, WARN or FAIL and
   writes `scenario-results.json`. Expected: every system check passes, plus one
   WARN for the documented keyword-filter limit (Scenario D).
 - `get_token.py` runs the Cognito client-credentials flow and calls the API
@@ -134,6 +134,25 @@ Measure the deployment first; the numbers feed Little's Law:
 
 ```powershell
 python scripts/measure_throughput.py --url "http://$env:ALB_DNS" --slots 8
+```
+
+Read `seconds per request (med)` in phase 2. Fargate places each new task on a
+randomly chosen host, and hosts differ by up to 2x
+(`docs/vcpu-sizing-investigation.md`). A request admitted behind a full queue
+can take about twice that time, so if it is above about 20 s, either replace the
+task and measure again after about 5 minutes:
+
+```powershell
+aws ecs update-service --cluster $env:CLUSTER --service $env:INFERENCE_SERVICE --force-new-deployment
+```
+
+or raise both timeouts so admitted requests still finish inside them (the
+address does not change):
+
+```powershell
+cd cdk
+cdk deploy --require-approval never -c alb_idle_timeout_s=120 -c inference_read_timeout_s=120
+cd ..
 ```
 
 Below capacity (failures stay visible one by one):
