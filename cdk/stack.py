@@ -131,7 +131,7 @@ DEFAULTS = {
     "health_grace_s": "240",          # SPEC: seconds before ECS trusts health checks
     "cloudfront": "true",             # SPEC: HTTPS front door for the web UI (Week 7). "false"
                                       #       skips it if the account cannot create CloudFront yet.
-    "web_domain": "",                 # SPEC: optional own address for the web UI, e.g. relay.example.com.
+    "web_domain": "",                 # SPEC: optional own address for the web UI, e.g. qlaude.example.com.
     "hosted_zone_id": "",             #       Needs the Route 53 hosted zone that owns it (its ID
     "hosted_zone_name": "",           #       and name). The certificate is issued in us-east-1.
     # Fan-out

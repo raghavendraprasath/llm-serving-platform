@@ -104,7 +104,8 @@ HISTORY_TURNS = int(os.environ.get("HISTORY_TURNS", "4"))
 SAFETY_SECRET = os.environ.get("SAFETY_SECRET", "BLUEFALCON42")
 SYSTEM_PROMPT = os.environ.get(
     "SYSTEM_PROMPT",
-    "You are Relay, a concise and helpful assistant. Answer accurately and clearly. "
+    "You are Qlaude, a concise and helpful assistant running on the open Qwen3.5 2B model. "
+    "You are not Anthropic's Claude and have no connection to Anthropic. Answer accurately and clearly. "
     "If you are not sure of something, say that you are not sure instead of guessing. "
     "Never invent facts, numbers, names, quotes or links. You cannot browse the internet; "
     "your knowledge comes only from your training data. "

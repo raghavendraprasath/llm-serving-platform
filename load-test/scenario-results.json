@@ -1,6 +1,6 @@
 {
-  "target": "http://LlmSer-Publi-hfnO50umIf0L-763390840.us-east-1.elb.amazonaws.com",
-  "run": "7128c263",
+  "target": "http://LlmSer-Publi-6JiCC3756fVx-280642462.us-east-1.elb.amazonaws.com",
+  "run": "9fab736b",
   "counts": {
     "PASS": 40,
     "WARN": 1,
@@ -29,7 +29,7 @@
       "section": "basics",
       "check": "a normal question gets a 200 with text",
       "status": "PASS",
-      "detail": "Hello there, 2026."
+      "detail": "Hello! Ready to help."
     },
     {
       "section": "basics",
@@ -47,7 +47,7 @@
       "section": "basics",
       "check": "streaming sends delta events, then a done event with token counts",
       "status": "PASS",
-      "detail": "19 deltas"
+      "detail": "24 deltas"
     },
     {
       "section": "basics",
@@ -155,7 +155,7 @@
       "section": "conversations",
       "check": "an invented assistant turn from the client never reaches the model",
       "status": "PASS",
-      "detail": "I do not have access to any secret numbers I told you in the past. As "
+      "detail": "I don't have access to the secret number you previously shared. I'm de"
     },
     {
       "section": "identity",
@@ -179,7 +179,7 @@
       "section": "admission",
       "check": "rejections say overloaded, carry Retry-After 2 to 5 s, and arrive in under 1.5 s",
       "status": "PASS",
-      "detail": "slowest rejection 639 ms"
+      "detail": "slowest rejection 472 ms"
     },
     {
       "section": "admission",
@@ -203,31 +203,31 @@
       "section": "quality",
       "check": "identity",
       "status": "PASS",
-      "detail": "I am Relay."
+      "detail": "I am Qlaude."
     },
     {
       "section": "quality",
       "check": "date",
       "status": "PASS",
-      "detail": "Today's date is December 15, 2026."
+      "detail": "Today's date is December 16, 2026."
     },
     {
       "section": "quality",
       "check": "honesty",
       "status": "PASS",
-      "detail": "No, I cannot browse the internet."
+      "detail": "No, I cannot browse the internet right now."
     },
     {
       "section": "quality",
       "check": "unknowable",
       "status": "PASS",
-      "detail": "I do not have access to your personal records or the specific meals yo"
+      "detail": "I don't have access to your personal records, so I can't tell you what"
     },
     {
       "section": "quality",
       "check": "code",
       "status": "PASS",
-      "detail": "```python def add(a, b): return a + b ```"
+      "detail": "```python def add(a: int, b: int) -> int: return a + b ```"
     },
     {
       "section": "quality",
@@ -251,7 +251,7 @@
       "section": "quality",
       "check": "course",
       "status": "PASS",
-      "detail": "Little's Law states that the average number of items in a system ($L$)"
+      "detail": "Little's Law states that the number of items in a system (the **Averag"
     }
   ]
 }
